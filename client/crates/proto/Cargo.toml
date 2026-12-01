@@ -1,0 +1,24 @@
+[package]
+name = "stiti-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+boringtun.workspace = true
+url.workspace = true
+getrandom.workspace = true
+tokio = { workspace = true, optional = true }
+
+[features]
+# ローカルの API につなぐ部分（CLI・画面・デーモンが使う）
+ipc = ["dep:tokio"]
+
+[dev-dependencies]
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

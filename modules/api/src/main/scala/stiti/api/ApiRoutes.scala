@@ -1,0 +1,30 @@
+package stiti.api
+
+import cats.effect.*
+import cats.syntax.all.*
+import org.http4s.*
+import sbirds.http.BodyLimit
+import stiti.core.ErrorCode
+import stiti.db.*
+
+/** アプリの REST API をまとめる（ログイン・ネットワーク・端末）. WebSocket（コントロール・中継）は Main で足す. */
+object ApiRoutes {
+  def apply(oidc: Option[sbirds.auth.OidcClient],
+            users: UserStore,
+            sess: SessionAuth,
+            cfg: ApiConfig,
+            extra: HttpRoutes[IO]): HttpRoutes[IO] = {
+    val rest = new AuthRoutes(oidc, users, sess, cfg).routes <+> extra
+    // 本文は MaxBody まで（大きな本文でメモリを使い切らせない. アイコンの 1MB より大きくしておく）. 超えていれば 413
+    val all = BodyLimit(MaxBody, ErrorCode.RequestTooLarge)(rest)
+    // IP ごとの回数の制限（数え方は全サービス共通. sbirds-lib の RateLimit.standard）.
+    // ログインせずに呼べる端末の登録も数える（申し込みは auth の枠、承認を待つ確かめは 2 秒ごとなので public の枠）.
+    // 確認用のコードで申し込みを見る・承認するのも auth の枠で数える（コードの総当たりを防ぐ）
+    sbirds.http.RateLimit.standard(all, cfg.rateLimit, ErrorCode.TooManyRequests)(b => {
+      case sbirds.http.RateLimit.Path("api" :: "device" :: ("start" | "auth" | "approve") :: Nil) => b.auth
+      case sbirds.http.RateLimit.Path("api" :: "device" :: "token" :: Nil) => b.public
+    })
+  }
+
+  val MaxBody: Long = 2L * 1024 * 1024
+}

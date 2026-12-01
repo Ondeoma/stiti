@@ -1,0 +1,148 @@
+ThisBuild / scalaVersion := "3.9.0"
+ThisBuild / organization := "io.github.ondeoma"
+ThisBuild / version := "0.1.0-SNAPSHOT"
+ThisBuild / licenses := List("MIT" -> url("https://opensource.org/licenses/MIT"))
+ThisBuild / homepage := Some(url("https://github.com/Ondeoma/stiti"))
+ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:imports", "-no-indent")
+
+val http4sV = "1.0.0-M49"
+val circeV = "0.14.16"
+val doobieV = "1.0.0-RC12"
+val ceV = "3.7.1"
+val munitV = "1.3.6"
+val flywayV = "11.3.0"
+val otel4sV = "1.2.0"
+val otelV = "1.68.0"
+val otelInstV = "2.33.1-alpha"
+
+// sbirds シリーズの共通ライブラリ（GitHub のリポジトリを直接参照する. 手元の sbirds-lib で試すときは SBIRDS_LIB=../sbirds-lib）
+lazy val sbirdsLib = sys.env
+  .get("SBIRDS_LIB")
+  .map(p => file(p).getCanonicalFile.toURI)
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.3"))
+lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
+lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
+lazy val libObserve = ProjectRef(sbirdsLib, "observe")
+lazy val libAuth = ProjectRef(sbirdsLib, "auth")
+lazy val libHttp = ProjectRef(sbirdsLib, "http")
+lazy val libWeb = ProjectRef(sbirdsLib, "web")
+lazy val libDb = ProjectRef(sbirdsLib, "db")
+lazy val libDevidp = ProjectRef(sbirdsLib, "devidp")
+
+// http4s のサーバー側（ルートの DSL と JSON）
+val http4sServer = Seq(
+  "org.http4s" %% "http4s-dsl" % http4sV,
+  "org.http4s" %% "http4s-circe" % http4sV,
+  "org.http4s" %% "http4s-server" % http4sV
+)
+
+lazy val commonTest = Seq(
+  libraryDependencies ++= Seq(
+    "org.scalameta" %% "munit" % munitV % Test,
+    "org.typelevel" %% "munit-cats-effect" % "2.2.1" % Test
+  ),
+  Test / fork := true
+)
+
+// バックエンドと画面(Scala.js)で共有する API の型
+lazy val shared = crossProject(JVMPlatform, JSPlatform)
+  .crossType(CrossType.Full)
+  .in(file("modules/shared"))
+  .jvmConfigure(_.dependsOn(libSharedJVM))
+  .jsConfigure(_.dependsOn(libSharedJS))
+  .settings(
+    libraryDependencies ++= Seq(
+      "io.circe" %%% "circe-core" % circeV,
+      "io.circe" %%% "circe-parser" % circeV
+    )
+  )
+
+// 画面: Scalactive の SPA（frontend/ の Vite から読み込む）
+lazy val web = (project in file("modules/web"))
+  .enablePlugins(ScalaJSPlugin, ScalactivePlugin)
+  .dependsOn(shared.js, libWeb)
+  .settings(
+    scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)),
+    scalaJSUseMainModuleInitializer := true,
+    libraryDependencies ++= Seq(
+      "io.github.ondeoma" %%% "scalactive" % "0.7.2"
+    )
+  )
+
+// 副作用のない処理（CIDR と仮想 IP・STUN のメッセージ・中継のフレーム・エラーコード）
+lazy val core = (project in file("modules/core"))
+  .dependsOn(shared.jvm)
+  .settings(commonTest)
+  .settings(libraryDependencies += "org.typelevel" %% "cats-effect" % ceV)
+
+lazy val db = (project in file("modules/db"))
+  .dependsOn(core, libObserve, libDb, libAuth)
+  .settings(commonTest)
+  .settings(
+    libraryDependencies ++= Seq(
+      "org.tpolecat" %% "doobie-core" % doobieV,
+      "org.tpolecat" %% "doobie-hikari" % doobieV,
+      "org.tpolecat" %% "doobie-postgres" % doobieV,
+      "org.tpolecat" %% "doobie-postgres-circe" % doobieV,
+      "org.typelevel" %% "cats-effect" % ceV,
+      "org.postgresql" % "postgresql" % "42.7.14",
+      "org.flywaydb" % "flyway-core" % flywayV,
+      "org.flywaydb" % "flyway-database-postgresql" % flywayV % Runtime
+    )
+  )
+
+// サービス固有の鍵（API トークン・端末のトークンの接頭辞）. OIDC などは sbirds-lib の auth
+lazy val auth = (project in file("modules/auth"))
+  .dependsOn(libAuth)
+  .settings(commonTest)
+
+// 開発・テスト用の簡易 OIDC プロバイダ（本番では使わない. 中身は sbirds-lib の devidp）
+lazy val devidp = (project in file("modules/devidp"))
+  .dependsOn(libDevidp)
+  .settings(
+    Compile / mainClass := Some("stiti.devidp.DevIdpMain"),
+    fork := true
+  )
+
+lazy val api = (project in file("modules/api"))
+  .dependsOn(
+    core,
+    db,
+    auth,
+    shared.jvm,
+    libObserve,
+    libHttp,
+    libDevidp % "test->compile"
+  )
+  .settings(commonTest)
+  .settings(
+    libraryDependencies ++= http4sServer ++ Seq(
+      // テストで端末の代わりに WebSocket（コントロール・中継）につなぐ
+      "org.http4s" %% "http4s-ember-server" % http4sV % Test,
+      "org.http4s" %% "http4s-ember-client" % http4sV % Test
+    )
+  )
+
+lazy val app = (project in file("modules/app"))
+  .dependsOn(api)
+  .settings(
+    libraryDependencies ++= Seq(
+      "org.http4s" %% "http4s-ember-server" % http4sV,
+      "org.http4s" %% "http4s-ember-client" % http4sV,
+      "ch.qos.logback" % "logback-classic" % "1.5.19",
+      "org.typelevel" %% "log4cats-slf4j" % "2.8.0"
+    ),
+    Compile / mainClass := Some("stiti.app.Main"),
+    fork := true
+  )
+
+lazy val root = (project in file("."))
+  .aggregate(shared.jvm, shared.js, web, core, db, auth, devidp, api, app)
+  .settings(name := "stiti", publish / skip := true)
+
+// JDK 25 以上でビルドする（本番も JDK 25 で動かす）
+Global / onLoad := (Global / onLoad).value.andThen { s =>
+  val v = java.lang.Runtime.version.feature
+  if (v < 25) sys.error(s"JDK 25 以上が必要です（いまは JDK $v）")
+  s
+}

@@ -1,0 +1,19 @@
+# 開発用: PostgreSQL（ほかの開発環境とぶつからないよう、ポートを既定からずらしている）
+name: stiti
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: stiti
+      POSTGRES_PASSWORD: stiti
+      POSTGRES_DB: stiti
+    ports: ["127.0.0.1:54445:5432"]   # 手元からだけ（LAN に開かない）
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/docker/dev-initdb.sql:/docker-entrypoint-initdb.d/10-stiti-test.sql:ro   # テスト用DB stiti_test
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stiti"]
+      interval: 2s
+      retries: 30
+volumes:
+  pgdata:

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="32" height="32">
+  <!-- 小さく表示するための簡略版（logo.svg から、ほお・目の光・双葉の片方・巣穴の縁・翼を省き、鍵を大きくしたもの） -->
+  <rect width="160" height="160" rx="36" fill="#FFF4D6"/>
+  <path d="M80 31q-12-13-4-27q14 7 4 27z" fill="#5B4BC4"/>
+  <circle cx="80" cy="80" r="50" fill="#626876"/>
+  <path d="M36 66q6-34 44-36q38 2 44 36q-18-16-44-16q-26 0-44 16z" fill="#424752"/>
+  <circle cx="64" cy="62" r="7" fill="#13202E"/><circle cx="96" cy="62" r="7" fill="#13202E"/>
+  <path d="M75 66q5-4 10 0l-2 16q-3 4-6 0z" fill="#23272F"/>
+  <path d="M18 156q0-60 62-60t62 60z" fill="#B98A5A"/>
+  <path d="M46 156q0-40 34-40t34 40z" fill="#2B2420"/>
+  <path d="M71 138v-6a9 9 0 0 1 18 0v6" stroke="#F7C948" stroke-width="5" fill="none"/>
+  <rect x="66" y="136" width="28" height="20" rx="4" fill="#F7C948"/>
+</svg>

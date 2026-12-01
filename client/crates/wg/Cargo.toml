@@ -1,0 +1,17 @@
+[package]
+name = "stiti-wg"
+description = "stiti の WireGuard の部分（相手ごとの Tunn と、直接・中継の経路の切り替え）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+stiti-proto.workspace = true
+boringtun.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

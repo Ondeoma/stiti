@@ -1,0 +1,7 @@
+/target
+node_modules
+dist
+app/frontend/target
+app/frontend/project/target
+app/frontend/project/project
+app/src-tauri/gen
