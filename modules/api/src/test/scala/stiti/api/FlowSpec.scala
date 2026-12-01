@@ -26,6 +26,7 @@ import java.util.UUID
 /**
  * 端末の登録・ネットワーク・コントロールの WebSocket・中継・STUN を、本物の DB（stiti_test）と手元のサーバーで通しで確かめる.
  * DB は docker-compose.dev.yml（:54445）. TEST_DATABASE_URL で変えられる.
+ * 中継は 2 台（base と、中継だけの base2）を中継どうしでつないで（RelayMesh）、ほかのノードにつないだ端末へも運べるかを確かめる.
  */
 class FlowSpec extends munit.CatsEffectSuite {
 
@@ -39,7 +40,9 @@ class FlowSpec extends munit.CatsEffectSuite {
   )
 
   /** テストのサーバー（ポートは空いているもの）. */
-  final case class Env(base: String, http: Client[IO], users: UserStore, sess: SessionAuth)
+  final case class Env(base: String, base2: String, http: Client[IO], users: UserStore, sess: SessionAuth)
+
+  private val meshSecret = "mesh-test-secret-0123456789"
 
   private def env: Resource[IO, Env] =
     for {
@@ -64,7 +67,13 @@ class FlowSpec extends munit.CatsEffectSuite {
       sess = new SessionAuth(users, cfg)
       auth = new DeviceAuth(devices)
       c <- Resource.eval(ControlRoutes.create(devices, auth, bus, cfg))
-      r <- Resource.eval(RelayRoutes.create(devices, auth, bus, rate = 1024 * 1024))
+      wsc <- sbirds.http.JdkWebSocket.client()
+      mesh1 <- RelayMesh.resource(ClusterConfig("n1", "", meshSecret), wsc)
+      mesh2 <- RelayMesh.resource(ClusterConfig("n2", "", meshSecret), wsc)
+      r <- Resource.eval(RelayRoutes.create(devices, auth, bus, rate = 1024 * 1024, mesh = Some(mesh1)))
+      r2 <- Resource.eval(RelayRoutes.create(devices, auth, bus, rate = 1024 * 1024, mesh = Some(mesh2)))
+      server2 <- EmberServerBuilder.default[IO].withHost(ipv4"127.0.0.1").withPort(port"0")
+        .withHttpWebSocketApp(wsb => r2.routes(wsb).orNotFound).build
       server <- EmberServerBuilder.default[IO].withHost(ipv4"127.0.0.1").withPort(port"0")
         .withHttpWebSocketApp { wsb =>
           (c.routes(wsb) <+> r.routes(wsb) <+> ApiRoutes(
@@ -77,7 +86,13 @@ class FlowSpec extends munit.CatsEffectSuite {
           )).orNotFound
         }.build
       http <- EmberClientBuilder.default[IO].build
-    } yield Env(s"http://127.0.0.1:${server.address.port.value}", http, users, sess)
+      url1 = s"http://127.0.0.1:${server.address.port.value}"
+      url2 = s"http://127.0.0.1:${server2.address.port.value}"
+      // ノードの一覧（本番では DB のハートビート）を渡して、中継どうしをつなぐ
+      nodes = List(ClusterNode("n1", url1), ClusterNode("n2", url2))
+      _ <- Resource.eval(mesh1.sync(nodes) *> mesh2.sync(nodes))
+      _ <- Resource.onFinalize(mesh1.stop *> mesh2.stop)
+    } yield Env(url1, url2, http, users, sess)
 
   private val fixture = ResourceSuiteLocalFixture("env", env)
   override def munitFixtures = List(fixture)
@@ -138,6 +153,7 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield (done.hcursor.get[UUID]("deviceId").toOption.get, done.hcursor.get[String]("token").toOption.get)
 
   private def ws(e: Env, path: String) = e.base.replace("http://", "ws://") + path
+  private def ws2(e: Env, path: String) = e.base2.replace("http://", "ws://") + path
 
   /** Netmap のネットワークの相手（名前 → (仮想 IP, エンドポイント, オンライン)）. */
   private def peers(netmap: String): Map[String, (String, List[String], Boolean)] =
@@ -318,6 +334,60 @@ class FlowSpec extends munit.CatsEffectSuite {
             assertEquals(f.map(_.key.toList), Some(raw(15).toList))
           )
       }
+    } yield ()
+  }
+
+  test("中継（2 台）: ほかのノードにつないだ相手へも運び、つなぎ直しに付いていき、いなくなれば PEER_GONE を返す") {
+    val e = fixture()
+    val raw = (n: Int) => Array.fill(32)(n.toByte)
+    def recv(w: Ws, seconds: Int = 3) =
+      w.binary(seconds).map(_.flatMap(Relay.decode).filter(_.kind == Relay.Recv).map(f =>
+        (f.key.toList, f.payload.toList)
+      ))
+    // ほかのノードに知らせが届くまで、少し待ってから送る
+    def settle = IO.sleep(scala.concurrent.duration.DurationInt(500).millis)
+    for {
+      mia <- login(e, "mia")
+      (_, net) <-
+        call(e, Method.POST, "/api/networks", Some(NetworkReq("2 台", Some("10.50.0.0/24")).asJson), cookie = Some(mia))
+      netId = net.hcursor.get[UUID]("id").toOption.get
+      (_, t1) <- register(e, mia, "m1", key(51), List(netId))
+      (_, t2) <- register(e, mia, "m2", key(52), List(netId))
+      _ <- Ws.open(ws(e, "/relay"), t1).use { a =>
+        for {
+          // m2 はもう 1 台（base2）につなぐ
+          _ <- Ws.open(ws2(e, "/relay"), t2).use { b =>
+            for {
+              _ <- settle
+              _ <- a.sendBinary(Relay.encode(Relay.Send, raw(52), Array[Byte](1, 2)))
+              ab <- recv(b)
+              _ = assertEquals(ab, Some((raw(51).toList, List[Byte](1, 2))))
+              _ <- b.sendBinary(Relay.encode(Relay.Send, raw(51), Array[Byte](3)))
+              ba <- recv(a)
+              _ = assertEquals(ba, Some((raw(52).toList, List[Byte](3))))
+            } yield ()
+          }
+          // m2 が base につなぎ直しても届く
+          _ <- Ws.open(ws(e, "/relay"), t2).use { b =>
+            settle *> a.sendBinary(Relay.encode(Relay.Send, raw(52), Array[Byte](4))) *> recv(b).map(r =>
+              assertEquals(r, Some((raw(51).toList, List[Byte](4))))
+            )
+          }
+          // もう一度 base2 へ. 前の接続（base）が切れた後でも、base2 にいることを忘れない
+          _ <- Ws.open(ws2(e, "/relay"), t2).use { b =>
+            settle *> a.sendBinary(Relay.encode(Relay.Send, raw(52), Array[Byte](5))) *> recv(b).map(r =>
+              assertEquals(r, Some((raw(51).toList, List[Byte](5))))
+            )
+          }
+          // どこにもつないでいなければ PEER_GONE
+          _ <- settle *> a.sendBinary(Relay.encode(Relay.Send, raw(52), Array[Byte](6)))
+          gone <- a.binary().map(_.flatMap(Relay.decode).filter(_.kind == Relay.PeerGone))
+          _ = assertEquals(gone.map(_.key.toList), Some(raw(52).toList))
+        } yield ()
+      }
+      // 中継どうしの入口は、秘密値がなければ断る
+      denied <- Ws.open(ws2(e, "/relay/mesh"), "wrong-secret").use_.attempt
+      _ = assertEquals(denied.left.toOption.flatMap(sbirds.http.JdkWebSocket.handshakeStatus), Some(401))
     } yield ()
   }
 

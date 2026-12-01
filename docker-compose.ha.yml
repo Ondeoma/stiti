@@ -1,0 +1,60 @@
+name: stiti-ha  # 開発用の docker-compose.dev.yml（プロジェクト名 stiti）とぶつからないように
+# 複数台の構成の試験環境（1 台の Docker の上で再現する）.
+#   PostgreSQL（1 台）+ stiti のサーバー（3 台. どれも coord・relay・stun）+ HAProxy + 試験用の端末（2 台）
+# 端末は別々のネットワーク（lan1・lan2）に置くので、直接はつながらず、必ず中継を通る.
+# 使い方: scripts/ha-up.sh（起動）・scripts/ha-test.sh（端末を登録して、ノードを 1 台ずつ止めながら ping）
+# 入口: http://localhost:8130、HAProxy の状態: http://localhost:8404
+# 本番では PostgreSQL も冗長にする（Patroni など. skiwi の docker-compose.ha.yml を参照）.
+x-app: &app
+  build: { context: ., dockerfile: deploy/docker/app.Dockerfile }
+  image: stiti-app:dev
+  environment: &appenv
+    DATABASE_URL: jdbc:postgresql://db:5432/stiti
+    DATABASE_USER: stiti
+    DATABASE_PASSWORD: stiti
+    PUBLIC_URL: http://localhost:8130
+    DEV_LOGIN: "true"
+    BIND_HOST: 0.0.0.0
+    # 端末（コンテナ）からは HAProxy の名前で届く
+    RELAY_URL: ws://haproxy:8080/relay
+    STUN_PUBLIC: app1:3478,app2:3478,app3:3478
+    CLUSTER_SECRET: ha-test-cluster-secret-0123456789
+  networks: [back]
+  depends_on: [db]
+  restart: unless-stopped
+x-client: &client
+  build: { context: ., dockerfile: deploy/docker/client.Dockerfile }
+  image: stiti-client:dev
+  cap_add: [NET_ADMIN]
+  devices: ["/dev/net/tun:/dev/net/tun"]
+  depends_on: [haproxy]
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: stiti, POSTGRES_PASSWORD: stiti, POSTGRES_DB: stiti }
+    networks: [back]
+  app1:
+    <<: *app
+    environment: { <<: *appenv, NODE_ID: app1, NODE_URL: "http://app1:8080" }
+  app2:
+    <<: *app
+    environment: { <<: *appenv, NODE_ID: app2, NODE_URL: "http://app2:8080" }
+  app3:
+    <<: *app
+    environment: { <<: *appenv, NODE_ID: app3, NODE_URL: "http://app3:8080" }
+  haproxy:
+    image: haproxy:3.0-alpine
+    volumes: ["./deploy/docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    ports: ["8130:8080", "8404:8404"]
+    networks: [back, lan1, lan2]
+    depends_on: [app1, app2, app3]
+  client1:
+    <<: *client
+    networks: [lan1]
+  client2:
+    <<: *client
+    networks: [lan2]
+networks:
+  back:
+  lan1:
+  lan2:

@@ -71,6 +71,8 @@ object Config {
       stunBind <- opt("STUN_BIND").fold[Either[String, Option[Host]]](Right(None))(h =>
         Host.fromString(h).map(Some(_)).toRight("STUN_BIND は IP アドレスで書いてください")
       )
+      // 複数台の構成（NODE_URL・NODE_ID・CLUSTER_SECRET）. 中継の役目のノードだけが、中継どうしでつなぐ
+      cluster <- ClusterConfig.fromEnv().map(_.filter(_ => roles.contains(Role.Relay)))
       relayRate <- int("RELAY_RATE_KB").getOrElse(2048) match {
         case n if n >= 64 && n <= 1024 * 1024 => Right(n.toLong * 1024)
         case _ => Left("RELAY_RATE_KB は 64〜1048576（KB/秒）にしてください")
@@ -98,7 +100,8 @@ object Config {
       roles = roles,
       stunPort = stunPort,
       stunBind = stunBind,
-      relayRate = relayRate
+      relayRate = relayRate,
+      cluster = cluster
     )).left.map(new IllegalArgumentException(_))
   )
 }

@@ -13,7 +13,7 @@ import sbirds.auth.{OidcClient, OidcConfig}
 import stiti.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import stiti.core.ErrorCode
-import sbirds.http.{Errors, Health, SecurityHeaders, Spa}
+import sbirds.http.{Errors, Health, JdkWebSocket, SecurityHeaders, Spa}
 
 import scala.concurrent.duration.*
 
@@ -26,7 +26,8 @@ final case class AppConfig(port: Int,
                            roles: Set[Role],
                            stunPort: Port,
                            stunBind: Option[Host],
-                           relayRate: Long)
+                           relayRate: Long,
+                           cluster: Option[ClusterConfig] = None)
 
 object Main extends IOApp.Simple {
 
@@ -68,7 +69,21 @@ object Main extends IOApp.Simple {
         // Netmap の変更は、つないでいるノードすべてに配る（PostgreSQL の LISTEN/NOTIFY）
         bus <- NetmapBus.pg(new PgBus(cfg.db, xa, ErrorCode.NetmapHandlerFailed, ErrorCode.NetmapListenFailed))
         control <- Resource.eval(ControlRoutes.create(devices, auth, bus, cfg.api))
-        relay <- Resource.eval(RelayRoutes.create(devices, auth, bus, cfg.relayRate))
+        // 複数台の構成では、中継どうしでつなぐ（ほかのノードにつないでいる端末へも運ぶ）
+        cluster = cfg.cluster.map(c =>
+          new Cluster(
+            c,
+            new ClusterStore(xa),
+            ErrorCode.ClusterHeartbeatFailed,
+            ErrorCode.ClusterLeaveFailed,
+            ErrorCode.ClusterRefreshFailed
+          )
+        )
+        mesh <- cfg.cluster.traverse(c => JdkWebSocket.client().flatMap(RelayMesh.resource(c, _)))
+        _ <- mesh.traverse_(m =>
+          Metrics.gauge("stiti.relay.mesh.links", "つないでいるほかのノードの中継の数", 30.seconds)(m.linked.map(_.toLong))
+        )
+        relay <- Resource.eval(RelayRoutes.create(devices, auth, bus, cfg.relayRate, mesh))
         _ <- purgeLoop(users).background
         _ <- offlineLoop(devices, bus).background
         _ <- if cfg.roles.contains(Role.Stun) then
@@ -112,7 +127,8 @@ object Main extends IOApp.Simple {
               cfg.api.rateLimit,
               ErrorCode.TooManyRequests
             )(b => {
-              case sbirds.http.RateLimit.Path("relay" :: Nil) | sbirds.http.RateLimit.Path("api" :: "control" :: Nil) =>
+              case sbirds.http.RateLimit.Path("relay" :: Nil) | sbirds.http.RateLimit.Path("relay" :: "mesh" :: Nil) |
+                  sbirds.http.RateLimit.Path("api" :: "control" :: Nil) =>
                 wsCounter
             })
             // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
@@ -121,6 +137,10 @@ object Main extends IOApp.Simple {
             )
           }
           .build
+        // HTTP のサーバーが待ち受けを始めてから、ノードとして登録する（ほかのノードがつないでくるため）.
+        // 止めるときは逆順: ハートビートを止める → 登録を消す → サーバーを止める
+        _ <- Resource.onFinalize(cluster.traverse_(_.leave) *> mesh.traverse_(_.stop))
+        _ <- (cluster, mesh).tupled.traverse_((c, m) => c.loop((_, now) => m.sync(now)).background)
         _ <- Resource.eval(Log.println(
           s"[stiti] listening on :${cfg.port} (${cfg.api.publicUrl}, roles ${cfg.roles.map(_.toString.toLowerCase).mkString(",")})"
         ))

@@ -34,7 +34,18 @@ scripts/dev-restart.sh
 | `TRUSTED_PROXIES` | 前段のリバースプロキシの IP か CIDR（カンマ区切り）。ここから来た要求だけ `X-Forwarded-For` を信じる。設定しないと、全部の要求がプロキシの IP で数えられ、回数の制限にすぐ当たる |
 | `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC` | IP ごとの 1 分あたりの回数（既定 20・120）。WebSocket をつなぐ回数は、別に 1 分 600 回まで |
 
-## 複数台で動かすとき
+## 複数台で動かすとき（冗長化）
 
-- 中継の接続は、それぞれのノードの中にだけあります。中継は 1 台で動かし（`STITI_ROLES=relay` のノード）、ほかのノードには `RELAY_URL` でその URL を設定してください。設定しないと各ノードが自分の `/relay` を配るので、相手が別のノードにつないでいると中継が届きません。
-- Netmap の変更は PostgreSQL の LISTEN/NOTIFY で全ノードに伝わるので、コントロール（`coord`）は何台でも並べられます。
+同じものを何台でも並べ、前段のロードバランサー（WebSocket を通す. タイムアウトは長めに）で振り分けます。各ノードに次を設定してください。
+
+| 変数 | 内容 |
+|---|---|
+| `NODE_URL` | ほかのノードから届くこのノードの URL（内側のネットワーク. 例 `http://10.0.0.11:8080`）。設定すると、中継どうしでつなぎます |
+| `NODE_ID` | ノードの名前（既定はホスト名. ノードごとに違う値） |
+| `CLUSTER_SECRET` | 中継どうしの接続の秘密値（16 文字以上のランダムな値. 全ノード共通） |
+| `STUN_PUBLIC` | 全ノードの STUN の宛先（例 `vpn1.example.com:3478,vpn2.example.com:3478`） |
+
+- 端末はどのノードの中継につないでもよく、相手がほかのノードにいれば、中継どうしで運びます。ノードが落ちても、端末はほかのノードにつなぎ直します。
+- Netmap の変更は PostgreSQL の LISTEN/NOTIFY で全ノードに伝わります。PostgreSQL も冗長にしてください（Patroni など）。
+- `/relay/mesh`（中継どうしの入口）は、ロードバランサーで外に出さないでください（秘密値で守っていますが、外から使うものではありません）。
+- 試験環境: `scripts/ha-up.sh` で 3 台 + HAProxy + 試験用の端末 2 台を起動し、`scripts/ha-test.sh` でノードを 1 台ずつ止めながら ping を確かめます（`docker compose -f docker-compose.ha.yml down -v` で片付け）。

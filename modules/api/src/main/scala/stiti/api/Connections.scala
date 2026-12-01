@@ -15,6 +15,8 @@ final class Connections[K, A] private (conns: Ref[IO, Map[K, (UUID, Outbox[A])]]
 
   def get(key: K): IO[Option[Outbox[A]]] = conns.get.map(_.get(key).map(_._2))
 
+  def keys: IO[Set[K]] = conns.get.map(_.keySet)
+
   /** 登録して、この接続の印を返す. 前の接続は閉じる. */
   def register(key: K, out: Outbox[A], bye: Option[A]): IO[UUID] =
     IO.randomUUID.flatMap(id =>

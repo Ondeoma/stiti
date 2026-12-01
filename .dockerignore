@@ -1,0 +1,12 @@
+# docker の build に渡さないもの（アプリは dist/ だけ、端末は client/ のソースだけを使う）
+**/target
+**/node_modules
+.git
+.bsp
+.idea
+.metals
+.bloop
+.claude
+modules
+frontend
+project

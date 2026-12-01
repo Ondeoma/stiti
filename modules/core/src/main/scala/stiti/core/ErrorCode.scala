@@ -55,6 +55,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case ControlMessageInvalid extends ErrorCode("STITI-4002", 400, "コントロールのメッセージが正しくありません")
   case ControlTimeout extends ErrorCode("STITI-4003", 408, "コントロールの接続から 60 秒何も届かないので切りました")
   case ControlReplaced extends ErrorCode("STITI-4004", 409, "同じ端末が別の接続でつないだので、この接続を切りました")
+  case RelayMeshDenied extends ErrorCode("STITI-4101", 401, "中継どうしの接続の秘密値（CLUSTER_SECRET）が正しくありません")
   case NameRequired extends ErrorCode("STITI-6001", 400, "名前を入力してください")
   case TimezoneInvalid extends ErrorCode("STITI-6002", 400, "タイムゾーンが正しくありません")
   case NameTooLong extends ErrorCode("STITI-6003", 400, "名前は100文字以内にしてください")
@@ -68,5 +69,9 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case NetmapListenFailed extends ErrorCode("STITI-9005", 500, "Netmap の変更の受け取り（LISTEN）が止まりました。つなぎ直します")
   case StunFailed extends ErrorCode("STITI-9006", 500, "STUN の処理に失敗しました（待ち受けをやり直します）")
   case OfflineSweepFailed extends ErrorCode("STITI-9007", 500, "つながっていない端末をオフラインにする処理に失敗しました")
+  case RelayMeshFailed extends ErrorCode("STITI-9008", 503, "ほかのノードの中継につなげません（つなぎ直します）")
+  case ClusterHeartbeatFailed extends ErrorCode("STITI-9009", 500, "ノードのハートビートに失敗しました")
+  case ClusterLeaveFailed extends ErrorCode("STITI-9010", 500, "ノードの登録を消せませんでした")
+  case ClusterRefreshFailed extends ErrorCode("STITI-9012", 500, "生きているノードの一覧を読めませんでした")
   case IndexHtmlMissing extends ErrorCode("STITI-9011", 404, "画面のファイルが見つかりません")
 }
