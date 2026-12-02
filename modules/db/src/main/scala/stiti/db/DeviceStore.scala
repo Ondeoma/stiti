@@ -256,19 +256,18 @@ final class DeviceStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** last_seen が古いのに online のままの端末（ノードが落ちたときなど）をオフラインにし、Netmap を配り直す端末を返す. */
   def sweepOffline: IO[List[UUID]] = tx(
     (sql"update device d set online = false, control_conn = null where online and not" ++ DeviceSql.online("d") ++
-      fr"returning id").query[UUID].to[List].flatMap(ids =>
-      if ids.isEmpty then List.empty[UUID].pure[ConnectionIO]
-      else
-        sql"""select distinct nd2.device_id from network_device nd1 join network_device nd2 on nd2.network_id = nd1.network_id
-              where nd1.device_id = any(${ids.toArray})""".query[UUID].to[List].map(xs => (ids ++ xs).distinct)
-    )
+      fr"returning id").query[UUID].to[List].flatMap(ids => affectedC(ids))
   )
 
   /** その端末と、同じネットワークにいる端末（Netmap を配り直す相手）. */
-  def affectedC(id: UUID): ConnectionIO[List[UUID]] =
-    sql"""select $id union select nd2.device_id from network_device nd1
-          join network_device nd2 on nd2.network_id = nd1.network_id where nd1.device_id = $id"""
-      .query[UUID].to[List]
+  def affectedC(id: UUID): ConnectionIO[List[UUID]] = affectedC(List(id))
+
+  /** その端末たちと、同じネットワークにいる端末. */
+  def affectedC(ids: List[UUID]): ConnectionIO[List[UUID]] =
+    if ids.isEmpty then List.empty[UUID].pure[ConnectionIO]
+    else
+      sql"""select distinct nd2.device_id from network_device nd1 join network_device nd2 on nd2.network_id = nd1.network_id
+            where nd1.device_id = any(${ids.toArray})""".query[UUID].to[List].map(xs => (ids ++ xs).distinct)
 
   /** 中継で送ってよい相手（同じネットワークにいる端末のノード鍵）. */
   def peerKeys(id: UUID): IO[Set[String]] = tx(

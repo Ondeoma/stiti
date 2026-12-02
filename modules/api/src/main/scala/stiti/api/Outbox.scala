@@ -27,4 +27,15 @@ final class Outbox[A] private (q: Queue[IO, Option[A]], stop: Deferred[IO, Unit]
 object Outbox {
   def create[A](size: Int): IO[Outbox[A]] =
     (Queue.bounded[IO, Option[A]](size), Deferred[IO, Unit]).mapN(new Outbox(_, _))
+
+  /** every ごとに frame を送り、timeout の間なにも届かなければ（lastIn が古ければ）閉じる（TCP が半分切れたとき・相手が黙って落ちたとき）. */
+  def keepAlive[A](out: Outbox[A],
+                   frame: A,
+                   lastIn: Ref[IO, FiniteDuration],
+                   every: FiniteDuration,
+                   timeout: FiniteDuration): Stream[IO, Unit] =
+    Stream.awakeEvery[IO](every).evalMap(_ =>
+      out.offer(frame).void *>
+        (IO.monotonic, lastIn.get).flatMapN((now, last) => IO.whenA(now - last > timeout)(out.close(None)))
+    )
 }

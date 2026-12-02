@@ -112,6 +112,7 @@ final class ControlRoutes private (devices: DeviceStore,
   }
 
   private def onMessage(s: Session, text: String): IO[Unit] =
+    // 受け口（Main の withMaxWebSocketMessageSize）がバイト数で先に切るので、ここは念のための確かめ
     if text.length > Wire.MaxMessage then s.close(ErrorCode.ControlMessageInvalid, Some("メッセージが大きすぎます"))
     else
       s.conn.get.flatMap(c =>

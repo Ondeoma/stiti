@@ -49,6 +49,9 @@ final class DeviceRoutes(devices: DeviceStore,
   /** 1 つの IP から、承認を待っていてよい申し込みの数. */
   private val MaxPendingPerIp = 10
 
+  /** 承認で一度に入れるネットワークの数の上限（1 つずつ行をロックして調べるので、大量に送らせない）. */
+  private val MaxApproveNetworks = 100
+
   private def postStart(req: Request[IO]): IO[Response[IO]] =
     body[Json](req) { j =>
       val c = j.hcursor
@@ -66,7 +69,7 @@ final class DeviceRoutes(devices: DeviceStore,
           def attempt(n: Int): IO[String] = {
             val userCode = DeviceCode.userCode(rnd)
             devices.startAuth(Crypto.sha256(deviceCode), userCode, name, os, key, ip, expires).as(userCode)
-              .handleErrorWith(e => if n < 5 then attempt(n + 1) else IO.raiseError(e))
+              .recoverWith { case e: java.sql.SQLException if e.getSQLState == "23505" && n < 5 => attempt(n + 1) }
           }
           ip.fold(IO.pure(0))(devices.pendingFrom).flatMap { pending =>
             if pending >= MaxPendingPerIp then err(ErrorCode.DeviceAuthTooMany)
@@ -122,6 +125,7 @@ final class DeviceRoutes(devices: DeviceStore,
     interactive(req)(u =>
       body[ApproveReq](req) { r =>
         (DeviceCode.normalize(r.userCode), r.name.map(DeviceName.check).sequence) match {
+          case _ if r.networks.distinct.sizeIs > MaxApproveNetworks => err(ErrorCode.InvalidInput)
           case (None, _) => err(ErrorCode.DeviceAuthNotFound)
           case (_, Left(_)) => err(ErrorCode.DeviceNameInvalid)
           case (Some(c), Right(name)) =>

@@ -167,10 +167,7 @@ final class RelayMesh private (cfg: ClusterConfig,
 
   /** 15 秒ごとに KEEPALIVE を送り、45 秒何も届かなければ切る（相手のノードが黙って落ちたとき）. */
   private def keepAlive(out: Outbox[Array[Byte]], lastIn: Ref[IO, FiniteDuration]): Stream[IO, Unit] =
-    Stream.awakeEvery[IO](KeepAliveEvery).evalMap(_ =>
-      out.offer(KeepAliveFrame).void *>
-        (IO.monotonic, lastIn.get).flatMapN((now, last) => IO.whenA(now - last > IdleTimeout)(out.close(None)))
-    )
+    Outbox.keepAlive(out, Relay.KeepAliveFrame, lastIn, KeepAliveEvery, IdleTimeout)
 }
 
 object RelayMesh {
@@ -180,7 +177,6 @@ object RelayMesh {
   private val RetryAfter = 2.seconds
   private val KeepAliveEvery = 15.seconds
   private val IdleTimeout = 45.seconds
-  private val KeepAliveFrame = Relay.encode(Relay.KeepAlive, new Array[Byte](Relay.KeySize))
 
   /** ノードの URL（NODE_URL. http・https）から、中継どうしの WebSocket の URL を作る. */
   def meshUrl(nodeUrl: String): String =

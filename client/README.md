@@ -27,6 +27,21 @@ client/
 | Linux | [Tauri 2 の前提条件](https://v2.tauri.app/start/prerequisites/)（`libwebkit2gtk-4.1-dev` など） |
 | Windows | `wintun.dll`（[wintun.net](https://www.wintun.net/)）を `stitid.exe` と同じフォルダに置く |
 
+## 配布物（GitHub のリリース）
+
+タグ（`v*`）を push すると、`.github/workflows/release.yml` が 4 つの環境向けにビルドし、下書きのリリースに載せます（確かめてから公開する）。
+
+| 環境 | デーモンと CLI | 画面のアプリ |
+|---|---|---|
+| macOS（Apple Silicon） | `stiti-<版>-macos-arm64.tar.gz` | `stiti_<版>_aarch64.dmg` |
+| macOS（Intel） | `stiti-<版>-macos-x64.tar.gz` | `stiti_<版>_x64.dmg` |
+| Windows（x64） | `stiti-<版>-windows-x64.zip`（`wintun.dll` を同梱） | `.msi`・`-setup.exe` |
+| Linux（x64） | `stiti-<版>-linux-x64.tar.gz` | `.deb`・`.AppImage` |
+
+デーモンと CLI を展開し、`sudo ./stitid install`（Windows は管理者の PowerShell で `.\stitid.exe install`）でサービスとして登録してから、画面のアプリを入れます。
+署名・公証はしていないので、macOS でブラウザから落としたものが開けないときは、`xattr -dr com.apple.quarantine <展開したフォルダ> /Applications/stiti.app` を実行します。
+`SHA256SUMS` で配布物を確かめられます。
+
 ## ビルド
 
 画面を先にビルドします（アプリは `app/frontend/dist` を埋め込みます）。
@@ -257,5 +272,6 @@ Windows 10・11（x64）で、管理者の PowerShell から行います。
 - 中継に、用途を絞ったトークンを使う（今は端末のトークンを中継にも送る. サーバー側の変更も要る）
 - macOS・Windows の経路の表（インターフェースの範囲だけを確かめている. Linux は /proc/net/route も見る）
 - IPv6 のエンドポイント・仮想 IP
-- Windows のインストーラー（MSI など）
+- デーモンも入れるインストーラー（今の .msi・.dmg などは画面のアプリだけ. デーモンは stitid install で入れる）
+- macOS の署名・公証、Windows のコード署名
 - アプリ（画面）の自動起動の登録

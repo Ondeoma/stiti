@@ -54,7 +54,7 @@ impl Opts {
 /// 手順 1 つ
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    /// 実行ファイルを置く（一時ファイルに写してから置き換える. 動いているものも置き換えられる）
+    /// 実行ファイルを置く（一時ファイルに写してから置き換える. Linux・macOS は動いているものも置き換えられる. Windows は止めてから）
     Copy {
         from: PathBuf,
         to: PathBuf,
@@ -569,7 +569,7 @@ fn program_dir() -> PathBuf {
 fn install_steps(f: &Files, _user: Option<&str>, _group: bool) -> Vec<Step> {
     let dir = program_dir();
     let bin = dir.join("stitid.exe");
-    let mut v = vec![try_run(&sc(), &["stop", SERVICE_NAME]), Step::Sleep(2)];
+    let mut v = vec![try_run(&sc(), &["stop", SERVICE_NAME]), wait_stopped()];
     v.push(Step::Copy { from: f.exe.clone(), to: bin.clone() });
     // wintun.dll（TUN）は実行ファイルの隣に置く（install の前に、あることを確かめている）
     v.push(Step::Copy { from: f.exe.with_file_name("wintun.dll"), to: dir.join("wintun.dll") });
@@ -596,7 +596,7 @@ fn uninstall_steps() -> Vec<Step> {
     let dir = program_dir();
     vec![
         try_run(&sc(), &["stop", SERVICE_NAME]),
-        Step::Sleep(2),
+        wait_stopped(),
         run(&sc(), &["delete", SERVICE_NAME]),
         powershell(&path_script(&dir, false)),
         Step::Remove(dir.join("wintun.dll")),
@@ -604,6 +604,14 @@ fn uninstall_steps() -> Vec<Step> {
         Step::Remove(dir.join("stitid.exe")),
         Step::RemoveEmptyDir(dir),
     ]
+}
+
+/// サービスが止まるのを 30 秒まで待つ（sc stop は待たない. 動いている exe は置き換えられない）
+#[cfg(windows)]
+fn wait_stopped() -> Step {
+    powershell(&format!(
+        "$s = Get-Service -Name {SERVICE_NAME} -ErrorAction SilentlyContinue; if ($s) {{ $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }}"
+    ))
 }
 
 #[cfg(windows)]

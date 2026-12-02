@@ -156,7 +156,15 @@ pub async fn listen(d: Arc<Daemon>, path: &str) -> anyhow::Result<()> {
     }
     let limits = Limits::new();
     loop {
-        let (s, _) = l.accept().await?;
+        // ファイル記述子が尽きたときなどは、少し待って続ける（デーモンごと止めない）
+        let (s, _) = match l.accept().await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("ローカルの API: 接続を受け付けられません: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                continue;
+            }
+        };
         let root = s.peer_cred().is_ok_and(|c| c.uid() == 0);
         let (r, w) = s.into_split();
         spawn_conn(&d, &limits, root, r, w);

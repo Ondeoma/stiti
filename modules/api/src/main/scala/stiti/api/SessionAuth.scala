@@ -14,7 +14,7 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig) {
 
   private val cookie = new SessionCookie(cfg.cookieName, cfg.cookieSecure, cfg.sessionTtl)
 
-  /** Bearer の値（API トークンの形のものだけ）. */
+  /** Bearer の値（API トークンの形かどうかは fromRequest で確かめる）. */
   def bearer(req: Request[IO]): Option[String] = HttpParts.bearer(req).map(_.trim)
 
   def fromRequest(req: Request[IO]): IO[Option[Principal]] =

@@ -55,13 +55,6 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def findC(id: UUID)
     : ConnectionIO[Option[User]] = (fr"select" ++ cols ++ fr"from app_user where id = $id").query[User].option
 
-  def briefs(ids: List[UUID]): ConnectionIO[Map[UUID, UserBrief]] =
-    if ids.isEmpty then Map.empty[UUID, UserBrief].pure[ConnectionIO]
-    else
-      (fr"select" ++ cols ++ fr"from app_user where id = any(${ids.distinct.toArray})").query[User].to[List].map(_.map(
-        u => u.id -> u.brief
-      ).toMap)
-
   /** メールアドレス・ID で1人を決める（共有の相手の指定）. */
   def resolve(s: String): IO[Option[User]] = tx {
     val t = s.trim

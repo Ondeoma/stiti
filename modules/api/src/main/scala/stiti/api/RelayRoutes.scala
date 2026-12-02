@@ -69,10 +69,7 @@ final class RelayRoutes private (devices: DeviceStore,
       }.handleErrorWith(e => Log.report(ErrorCode.Unexpected, s"relay peers for ${dev.id}: ${e.getMessage}", e))
     )
     // 30 秒ごとに KEEPALIVE を送る. 端末も 20 秒ごとに送るので、90 秒何も届かなければ（TCP が半分切れたなど）切る
-    val keepAlive = Stream.awakeEvery[IO](30.seconds).evalMap(_ =>
-      out.offer(Relay.encode(Relay.KeepAlive, new Array[Byte](Relay.KeySize))) *>
-        (IO.monotonic, lastIn.get).flatMapN((now, last) => IO.whenA(now - last > 90.seconds)(out.close(None)))
-    )
+    val keepAlive = Outbox.keepAlive(out, Relay.KeepAliveFrame, lastIn, 30.seconds, 90.seconds)
     Stream.bracket(register)(unregister) >>
       out.stream.map(b => WebSocketFrame.Binary(ByteVector.view(b))).concurrently(updates).concurrently(keepAlive)
   }

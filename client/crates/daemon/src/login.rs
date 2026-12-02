@@ -101,7 +101,8 @@ impl Daemon {
         let res = pending.response();
         self.inner.lock().await.pending.insert(url.clone(), Pending { task: Some(AbortOnDrop::new(task)), ..pending });
         self.publish().await;
-        tracing::info!("{url}: 登録を始めました（{}）", res.user_code.as_deref().unwrap_or(""));
+        // 確認用のコードはログに出さない（ログを読める人が先に承認すると、端末をその人のアカウントに付けられる）
+        tracing::info!("{url}: 登録を始めました");
         Ok(res)
     }
 

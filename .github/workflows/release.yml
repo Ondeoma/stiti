@@ -1,0 +1,139 @@
+# 端末側（client/）の配布物を作り、GitHub のリリースに載せる.
+# タグ（v*）を push すると、下書きのリリースを作って配布物を足す. 確かめてから公開する.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "配布物を載せるタグ（例 v0.1.0）"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # Windows の TUN（開発元の署名付き. 改変せずに同梱してよい）
+  WINTUN_URL: https://www.wintun.net/builds/wintun-0.14.1.zip
+  WINTUN_SHA256: 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+
+jobs:
+  # 画面（Scala.js + Vite）は OS によらないので 1 回だけ作る
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: sbt/setup-sbt@v1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: 画面をビルドする
+        working-directory: client/app/frontend
+        run: npm ci && npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: client/app/frontend/dist
+
+  build:
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin, platform: macos-arm64, bundles: "app,dmg" }
+          - { os: macos-15, target: x86_64-apple-darwin, platform: macos-x64, bundles: "app,dmg" }
+          - { os: windows-2022, target: x86_64-pc-windows-msvc, platform: windows-x64, bundles: "msi,nsis" }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, platform: linux-x64, bundles: "deb,appimage" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: client/app/frontend/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Linux の前提（Tauri）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf file
+
+      - name: デーモンと CLI
+        working-directory: client
+        run: cargo build --release --locked -p stiti-daemon -p stiti-cli --target ${{ matrix.target }}
+      - name: 画面のアプリ（Tauri）
+        working-directory: client/app
+        run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+
+      - name: まとめる
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          name="stiti-${ver}-${{ matrix.platform }}"
+          rel="client/target/${{ matrix.target }}/release"
+          mkdir -p "out/$name"
+          cp LICENSE "out/$name/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp "$rel/stitid.exe" "$rel/stiti.exe" "out/$name/"
+            curl -fsSL -o wintun.zip "$WINTUN_URL"
+            echo "$WINTUN_SHA256  wintun.zip" | sha256sum -c -
+            unzip -q wintun.zip
+            cp wintun/bin/amd64/wintun.dll "out/$name/"
+            cp wintun/LICENSE.txt "out/$name/wintun-LICENSE.txt"
+            (cd out && 7z a -tzip "$name.zip" "$name" >/dev/null)
+          else
+            cp "$rel/stitid" "$rel/stiti" "out/$name/"
+            tar -C out -czf "out/$name.tar.gz" "$name"
+          fi
+          b="$rel/bundle"
+          case "$RUNNER_OS" in
+            macOS)   cp "$b"/dmg/*.dmg out/ ;;
+            Windows) cp "$b"/msi/*.msi "$b"/nsis/*.exe out/ ;;
+            Linux)   cp "$b"/deb/*.deb "$b"/appimage/*.AppImage out/ ;;
+          esac
+          rm -rf "out/$name"
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform }}
+          path: out/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: out
+          merge-multiple: true
+      - name: 下書きのリリースに載せる
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum * > SHA256SUMS
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "stiti $TAG" --notes "（作成中）"
+          gh release upload "$TAG" * --clobber

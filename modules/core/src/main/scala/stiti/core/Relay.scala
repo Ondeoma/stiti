@@ -42,6 +42,9 @@ object Relay {
     if b.length < HeaderSize || b.length > HeaderSize + MaxPayload then None
     else Some(Frame(b(0), b.slice(1, HeaderSize), b.drop(HeaderSize)))
 
+  /** KEEPALIVE のフレーム（鍵は 0. 中継・中継どうしで共有し、書き換えない）. */
+  val KeepAliveFrame: Array[Byte] = encode(KeepAlive, new Array[Byte](KeySize))
+
   def encode(kind: Byte, key: Array[Byte], payload: Array[Byte] = Array.emptyByteArray): Array[Byte] = {
     val out = new Array[Byte](HeaderSize + payload.length)
     out(0) = kind

@@ -102,7 +102,11 @@ impl Daemon {
     /// watch 以外の要求に答える
     pub async fn handle(self: &Arc<Self>, req: Request) -> Response {
         let r = match req {
-            Request::Status | Request::Watch => return Response::status(self.status_tx.borrow().clone()),
+            // 通信量は配らずに更新しているので、作り直してから返す
+            Request::Status | Request::Watch => {
+                self.publish().await;
+                return Response::status(self.status_tx.borrow().clone());
+            }
             Request::Login { url, allow_insecure_http } => {
                 return self
                     .login(&url, allow_insecure_http)

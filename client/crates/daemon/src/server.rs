@@ -538,6 +538,7 @@ impl Runtime {
                 IpAddr::V6(_) => None,
             })
             .collect();
+        self.resolved.retain(|_, (at, _)| at.elapsed() < RESOLVE_TTL);
         self.resolved.insert(host_port.to_string(), (Instant::now(), ips.clone()));
         ips
     }
@@ -621,18 +622,21 @@ impl Runtime {
         self.nets.values().map(|(_, c)| c.clone()).collect()
     }
 
-    /// 相手の経路（直接/中継）を status に映す. 経路・ハンドシェイクの有無が変わったときだけ配る
+    /// 相手の経路（直接/中継）と通信量を status に映す. 配る（watch に知らせる）のは、経路・ハンドシェイクの有無が変わったときだけ.
+    /// 通信量だけの変化は status の要求で読まれる
     async fn refresh_stats(&mut self) {
         self.stats = self.dev.peers().await.into_iter().map(|p| (p.key, p)).collect();
         let Some(nm) = &self.netmap else { return };
         let mut next = lock(&self.ctx.status).networks.clone();
         fill_peers(&mut next, nm, &self.stats);
         let changed = {
-            let s = lock(&self.ctx.status);
-            !same_routes(&s.networks, &next)
+            let mut s = lock(&self.ctx.status);
+            let changed = !same_routes(&s.networks, &next);
+            s.networks = next;
+            changed
         };
         if changed {
-            self.ctx.set(|s| s.networks = next);
+            let _ = self.ctx.notify.send(());
         }
     }
 }

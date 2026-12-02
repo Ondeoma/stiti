@@ -84,6 +84,12 @@ object Main extends IOApp.Simple {
           Metrics.gauge("stiti.relay.mesh.links", "つないでいるほかのノードの中継の数", 30.seconds)(m.linked.map(_.toLong))
         )
         relay <- Resource.eval(RelayRoutes.create(devices, auth, bus, cfg.relayRate, mesh))
+        _ <- Metrics.gauge("stiti.control.connections", "このノードのコントロールにつないでいる端末の数", 30.seconds)(
+          control.connected.map(_.toLong)
+        )
+        _ <- Metrics.gauge("stiti.relay.connections", "このノードの中継につないでいる端末の数", 30.seconds)(
+          relay.connected.map(_.toLong)
+        )
         _ <- purgeLoop(users).background
         _ <- offlineLoop(devices, bus).background
         _ <- if cfg.roles.contains(Role.Stun) then
@@ -173,7 +179,7 @@ object Main extends IOApp.Simple {
     ).sequence_
   }
 
-  /** 期限の切れたセッション・ログイン途中の状態を消す（1時間ごと）. */
+  /** 期限の切れたセッション・ログイン途中の状態・端末の登録の申し込み・失効した API トークンを消す（1時間ごと）. */
   private def purgeLoop(users: UserStore): IO[Unit] =
     Periodic.run(1.minute, 1.hour, ErrorCode.SessionPurgeFailed)(IO.realTimeInstant.flatMap(users.purgeExpired)).void
 
