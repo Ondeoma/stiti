@@ -29,14 +29,16 @@ client/
 
 ## 配布物（GitHub のリリース）
 
-タグ（`v*`）を push すると、`.github/workflows/release.yml` が 4 つの環境向けにビルドし、下書きのリリースに載せます（確かめてから公開する）。
+タグ（`v*`）を push すると、`.github/workflows/release.yml` が 6 つの環境向けにビルドし、下書きのリリースに載せます（確かめてから公開する）。
 
 | 環境 | デーモンと CLI | 画面のアプリ |
 |---|---|---|
 | macOS（Apple Silicon） | `stiti-<版>-macos-arm64.tar.gz` | `stiti_<版>_aarch64.dmg` |
 | macOS（Intel） | `stiti-<版>-macos-x64.tar.gz` | `stiti_<版>_x64.dmg` |
 | Windows（x64） | `stiti-<版>-windows-x64.zip`（`wintun.dll` を同梱） | `.msi`・`-setup.exe` |
+| Windows（ARM64） | `stiti-<版>-windows-arm64.zip`（`wintun.dll` を同梱） | `-setup.exe` |
 | Linux（x64） | `stiti-<版>-linux-x64.tar.gz` | `.deb`・`.AppImage` |
+| Linux（ARM64） | `stiti-<版>-linux-arm64.tar.gz` | `.deb`・`.AppImage` |
 
 デーモンと CLI を展開し、`sudo ./stitid install`（Windows は管理者の PowerShell で `.\stitid.exe install`）でサービスとして登録してから、画面のアプリを入れます。
 署名・公証はしていないので、macOS でブラウザから落としたものが開けないときは、`xattr -dr com.apple.quarantine <展開したフォルダ> /Applications/stiti.app` を実行します。
