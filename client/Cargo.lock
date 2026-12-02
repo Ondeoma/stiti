@@ -4264,7 +4264,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 
 [[package]]
 name = "stiti-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
  "stiti-proto",
@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "stiti-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -4290,7 +4290,7 @@ dependencies = [
 
 [[package]]
 name = "stiti-daemon"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4316,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "stiti-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "boringtun",
@@ -4330,7 +4330,7 @@ dependencies = [
 
 [[package]]
 name = "stiti-wg"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "boringtun",
  "getrandom 0.4.3",

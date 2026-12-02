@@ -53,9 +53,34 @@ pub fn create(address: Ipv4Addr, cidr: Cidr) -> Result<OsTun> {
     }
     let dev = tun::create_as_async(&cfg).context("TUN を作れません（デーモンを管理者の権限で動かしてください）")?;
     let name = dev.tun_name().unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    add_route(&name, cidr)?;
     tracing::info!("TUN {name} を作りました: {address}（{cidr}）");
     lock(&OURS).get_or_insert_with(HashSet::new).insert(name.clone());
     Ok(OsTun { dev, name, address, cidr })
+}
+
+/// macOS: CIDR の経路を utun に向ける. tun の経路の追加（相手のアドレス宛て）は失敗してもログに出ないことがあり、
+/// そのときは仮想 IP 宛てが既定の経路（LAN）に流れてしまうので、インターフェースを名指しして自分で足す.
+/// インターフェースが消えると経路も消える
+#[cfg(target_os = "macos")]
+fn add_route(name: &str, cidr: Cidr) -> Result<()> {
+    let route = |op: &str| {
+        std::process::Command::new("/sbin/route")
+            .args(["-n", op, "-net", &cidr.to_string(), "-interface", name])
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .output()
+    };
+    let out = route("add").context("route を実行できません")?;
+    if out.status.success() {
+        return Ok(());
+    }
+    // tun が先に足せていたとき・前の utun の経路が残っていたときは、向け先を替える
+    let out = route("change").context("route を実行できません")?;
+    if out.status.success() {
+        return Ok(());
+    }
+    anyhow::bail!("経路 {cidr} を {name} に向けられません: {}", String::from_utf8_lossy(&out.stderr).trim())
 }
 
 impl Tun for OsTun {
