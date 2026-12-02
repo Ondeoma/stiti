@@ -32,9 +32,9 @@ impl Client {
     /// デーモンにつなぐ
     pub async fn connect() -> io::Result<Client> {
         let path = socket_path();
-        let (r, w): (Box<dyn AsyncRead + Unpin + Send>, Writer) = open(&path)
-            .await
-            .map_err(|e| io::Error::new(e.kind(), format!("デーモン（stitid）につなげません（{path}）: {e}")))?;
+        let (r, w): (Box<dyn AsyncRead + Unpin + Send>, Writer) = open(&path).await.map_err(|e| {
+            io::Error::new(e.kind(), format!("デーモン（stitid）につなげません（{path}）: {e}{}", hint(&e)))
+        })?;
         Ok(Client { reader: BufReader::new(r), writer: w })
     }
 
@@ -104,6 +104,15 @@ async fn open(path: &str) -> io::Result<(Box<dyn AsyncRead + Unpin + Send>, Writ
     let s = tokio::net::UnixStream::connect(path).await?;
     let (r, w) = s.into_split();
     Ok((Box::new(r), Box::new(w)))
+}
+
+/// 断られたときに次にやること（ソケットは root とグループ stiti だけが使える）
+fn hint(e: &io::Error) -> &'static str {
+    if cfg!(unix) && e.kind() == io::ErrorKind::PermissionDenied {
+        "（グループ stiti に入っていないか、入った後にログインし直していません）"
+    } else {
+        ""
+    }
 }
 
 #[cfg(windows)]

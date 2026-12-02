@@ -62,10 +62,10 @@ def checked(e: dom.Event): Boolean = e.target match {
     </header>
 
     <div v-if="Store.daemonError.mapC(_.nonEmpty)" class="banner warn">
-      <div><b>デーモン（stitid）につながりません。</b>{{ Store.os.mapC(o => Store.startHelp(o)._1) }}</div>
+      <div><b>デーモン（stitid）につながりません。</b>{{ Store.daemonError.mapC(e => Store.startHelp(Store.os.v, e)._1) }}</div>
       <div class="row">
-        <code class="grow mono cmd">{{ Store.os.mapC(o => Store.startHelp(o)._2) }}</code>
-        <button class="small" @click="Store.copy(Store.startHelp(Store.os.v)._2)">コピー</button>
+        <code class="grow mono cmd">{{ Store.daemonError.mapC(e => Store.startHelp(Store.os.v, e)._2) }}</code>
+        <button class="small" @click="Store.copy(Store.startHelp(Store.os.v, Store.daemonError.v)._2)">コピー</button>
       </div>
       <details class="small muted"><summary>くわしいエラー</summary><div class="mono">{{ Store.daemonError }}</div></details>
     </div>

@@ -351,8 +351,23 @@ object Store {
     else if (n.reason.nonEmpty) "管理者に確かめてもらってください。"
     else "少し待っても変わらなければ、デーモンのログを確かめてください。"
 
+  /**
+   * デーモンにつながらないときに次にやること（OS ごと. 表示, コピーするコマンド）.
+   * 動いていてもソケットに断られた（グループ stiti に入っていない・入った後にログインし直していない）ときは、グループに入れる方法を出す
+   */
+  def startHelp(os: String, err: String): (String, String) =
+    if (err.contains("グループ stiti")) os match {
+      case "macos" =>
+        ("このユーザーをグループ stiti に入れ、ログアウトしてログインし直してください（入れた後なら、ログインし直すだけです）。",
+         "sudo dseditgroup -o edit -a $USER -t user stiti")
+      case _ =>
+        ("このユーザーをグループ stiti に入れ、ログアウトしてログインし直してください（入れた後なら、ログインし直すだけです）。",
+         "sudo usermod -aG stiti $USER")
+    }
+    else startCommand(os)
+
   /** デーモンを起動する方法（OS ごと. 表示, コピーするコマンド） */
-  def startHelp(os: String): (String, String) = os match {
+  private def startCommand(os: String): (String, String) = os match {
     case "macos"   => ("ターミナルで次のコマンドを実行してください。", "sudo launchctl kickstart -k system/jp.ondeoma.stiti")
     case "windows" => ("「サービス」で stitid を開始するか、管理者の PowerShell で次のコマンドを実行してください。", "sc.exe start stitid")
     case _         => ("ターミナルで次のコマンドを実行してください。", "sudo systemctl start stitid")
