@@ -33,6 +33,7 @@ scripts/dev-restart.sh
 | `SERVER_NAME` | 端末に見せるサーバーの名前 |
 | `TRUSTED_PROXIES` | 前段のリバースプロキシの IP か CIDR（カンマ区切り）。ここから来た要求だけ `X-Forwarded-For` を信じる。設定しないと、全部の要求がプロキシの IP で数えられ、回数の制限にすぐ当たる |
 | `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC` | IP ごとの 1 分あたりの回数（既定 20・120）。WebSocket をつなぐ回数は、別に 1 分 600 回まで |
+| `SESSION_DAYS` | ログインを保つ日数（既定 14） |
 
 ## 複数台で動かすとき（冗長化）
 
