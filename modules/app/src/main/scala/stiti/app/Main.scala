@@ -43,7 +43,7 @@ object Main extends IOApp.Simple {
   def run: IO[Unit] =
     for {
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db, notReady = ErrorCode.DatabaseNotReady)
       _ <- Log.println(s"[stiti] database migrated ($n migration(s) applied)")
       _ <- (for {
         _ <- Telemetry.resource("stiti", version, runtime)
@@ -90,7 +90,8 @@ object Main extends IOApp.Simple {
         _ <- Metrics.gauge("stiti.relay.connections", "このノードの中継につないでいる端末の数", 30.seconds)(
           relay.connected.map(_.toLong)
         )
-        _ <- purgeLoop(users).background
+        // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
+        _ <- purgeLoop(users, new JobLock(xa, cfg.cluster.fold(sbirds.http.Env.nodeId)(_.nodeId))).background
         _ <- offlineLoop(devices, bus).background
         _ <- if cfg.roles.contains(Role.Stun) then
           StunServer.run(cfg.stunBind, cfg.stunPort).evalMap(a => Log.println(s"[stiti] STUN listening on udp $a"))
@@ -157,15 +158,6 @@ object Main extends IOApp.Simple {
   private def offlineLoop(devices: DeviceStore, bus: NetmapBus): IO[Unit] =
     Periodic.run(30.seconds, 30.seconds, ErrorCode.OfflineSweepFailed)(devices.sweepOffline.flatMap(bus.publish)).void
 
-  /** DB が使えるまで待ってからマイグレーションする. */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        Log.report(ErrorCode.DatabaseNotReady, s"${e.getMessage.take(120)}; retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
-
   /** DB から定期的に読むメトリクス（skorimako のダッシュボード・アラート用）. */
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
@@ -179,9 +171,11 @@ object Main extends IOApp.Simple {
     ).sequence_
   }
 
-  /** 期限の切れたセッション・ログイン途中の状態・端末の登録の申し込み・失効した API トークンを消す（1時間ごと）. */
-  private def purgeLoop(users: UserStore): IO[Unit] =
-    Periodic.run(1.minute, 1.hour, ErrorCode.SessionPurgeFailed)(IO.realTimeInstant.flatMap(users.purgeExpired)).void
+  /** 期限の切れたセッション・ログイン途中の状態・端末の登録の申し込み・失効した API トークンを消す（1時間ごと. 複数台の構成では1ノードだけが動く）. */
+  private def purgeLoop(users: UserStore, lock: JobLock): IO[Unit] =
+    Periodic.run(1.minute, 1.hour, ErrorCode.SessionPurgeFailed)(lock.exclusive("purge", 50.minutes)(
+      IO.realTimeInstant.flatMap(users.purgeExpired).void
+    )).void
 
   // IdP が http（開発環境など）のときは、そのアイコンの画像も許す（https の画像はもとから許している）
   private val idpImg: String = sys.env.get("OIDC_ISSUER").flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)

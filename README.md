@@ -47,6 +47,7 @@ scripts/dev-restart.sh
 | `STUN_PUBLIC` | 全ノードの STUN の宛先（例 `vpn1.example.com:3478,vpn2.example.com:3478`） |
 
 - 端末はどのノードの中継につないでもよく、相手がほかのノードにいれば、中継どうしで運びます。ノードが落ちても、端末はほかのノードにつなぎ直します。
+- 中継どうしの接続は 1 本で両向きに運びます。再起動したノードは起動してすぐにほかのノードへつなぐので、ほかのノードがハートビートで気づいてつなぎ返すのを待たずに運べます。前段のロードバランサーは、止まったノードにつなげなかった要求をほかのノードへ送り直す設定（HAProxy の `option redispatch`）にしてください。
 - Netmap の変更は PostgreSQL の LISTEN/NOTIFY で全ノードに伝わります。PostgreSQL も冗長にしてください（Patroni など）。
 - `/relay/mesh`（中継どうしの入口）は、ロードバランサーで外に出さないでください（秘密値で守っていますが、外から使うものではありません）。
 - 試験環境: `scripts/ha-up.sh` で 3 台 + HAProxy + 試験用の端末 2 台を起動し、`scripts/ha-test.sh` でノードを 1 台ずつ止めながら ping を確かめます（`docker compose -f docker-compose.ha.yml down -v` で片付け）。

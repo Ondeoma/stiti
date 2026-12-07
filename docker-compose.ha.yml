@@ -54,7 +54,9 @@ services:
   client2:
     <<: *client
     networks: [lan2]
+# Docker の既定のアドレスの範囲は、ほかのプロジェクトのネットワークで埋まりやすい（3 つ作るので足りなくなる）.
+# 既定の範囲の外にある小さな範囲を決めて使う
 networks:
-  back:
-  lan1:
-  lan2:
+  back: { ipam: { config: [{ subnet: 10.213.1.0/24 }] } }
+  lan1: { ipam: { config: [{ subnet: 10.213.2.0/24 }] } }
+  lan2: { ipam: { config: [{ subnet: 10.213.3.0/24 }] } }

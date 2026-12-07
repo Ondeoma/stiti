@@ -53,10 +53,7 @@ object Config {
       }
       rate <- sbirds.http.RateLimitConfig.fromEnv()
       // 待ち受けるアドレス（既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
-      bind <-
-        opt("BIND_HOST").fold[Either[String, Host]](Right(if devLogin then ipv4"127.0.0.1" else ipv4"0.0.0.0"))(h =>
-          Host.fromString(h).toRight("BIND_HOST は IP アドレスかホスト名で書いてください")
-        )
+      bind <- bindHost(devLogin)
       roles <- Some(list("STITI_ROLES")).filter(_.nonEmpty).getOrElse(List("coord", "relay", "stun")).traverse {
         case "coord" => Right(Role.Coord)
         case "relay" => Right(Role.Relay)

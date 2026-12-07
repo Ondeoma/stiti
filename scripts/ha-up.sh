@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# 複数台の構成の試験環境を起動する（初回はイメージを作る. 端末のビルドに数分かかる）
+# 複数台の構成の試験環境（docker-compose.ha.yml）を起動する（初回はイメージを作る）. 試験は scripts/ha-test.sh
+# このファイルは sbirds-lib/templates から配っている. 直接直さず、sbirds-lib で直して `sbirds-lib/tools/sbirds sync-scripts` で配ること
 set -euo pipefail
 cd "$(dirname "$0")/.."
-scripts/dist.sh
-docker compose -f docker-compose.ha.yml build
-docker compose -f docker-compose.ha.yml up -d
-echo "HAProxy（http://localhost:8130/healthz）を待っています..."
-for _ in $(seq 1 90); do curl -sf http://localhost:8130/healthz >/dev/null && break; sleep 2; done
-curl -s http://localhost:8130/healthz; echo
+source scripts/lib.sh
+ha_up

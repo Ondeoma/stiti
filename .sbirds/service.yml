@@ -1,0 +1,4 @@
+# sbirds-deploy が読む、組み合わせのための宣言（書き方は sbirds-deploy の README）
+needs: [postgres]
+ha: true                # 複数台で動かせる（scripts/ha-up.sh で確かめている）
+expose: [3478/udp]
