@@ -9,7 +9,7 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import stiti.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import stiti.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import stiti.core.ErrorCode
@@ -105,7 +105,7 @@ object Main extends IOApp.Simple {
                users,
                sess,
                cfg.api,
-               new NetworkRoutes(networks, devices, users, bus, sess).routes <+>
+               new NetworkRoutes(networks, devices, users, bus, new IdpDirectory(http, cfg.oidc), sess).routes <+>
                  new DeviceRoutes(devices, networks, auth, bus, sess, cfg.api).routes
              ) <+> web.getOrElse(HttpRoutes.empty[IO])
            else HttpRoutes.empty[IO]) <+> Health.routes(Database.ping(xa)) <+> RumRoutes.routes

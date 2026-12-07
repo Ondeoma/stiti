@@ -4,6 +4,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
+import sbirds.auth.IdpDirectory
 import stiti.core.{Cidr, ErrorCode, Ip4}
 import stiti.db.*
 import stiti.shared.*
@@ -15,6 +16,7 @@ final class NetworkRoutes(networks: NetworkStore,
                           devices: DeviceStore,
                           users: UserStore,
                           bus: NetmapBus,
+                          idp: IdpDirectory,
                           val sessions: SessionAuth)
   extends RouteSupport {
 
@@ -72,7 +74,7 @@ final class NetworkRoutes(networks: NetworkStore,
       body[MemberReq](req)(r =>
         if !NetRole.all.contains(r.role) then err(ErrorCode.RoleInvalid)
         else
-          users.resolve(r.user).flatMap {
+          resolveMember(r.user).flatMap {
             case None => err(ErrorCode.MemberUserNotFound)
             case Some(target) =>
               networks.role(id, target.id).flatMap {
@@ -83,6 +85,19 @@ final class NetworkRoutes(networks: NetworkStore,
           }
       )
     )
+
+  /**
+   * 加える人を決める. stiti にいなければ、メールアドレスで sruru を探し、まだログインしたことのない人を先に登録してから探し直す.
+   * sruru は部分一致で探すので、メールアドレスがそのまま一致する人だけを登録する（別人を登録しない）.
+   */
+  private def resolveMember(who: String): IO[Option[User]] =
+    users.resolve(who).flatMap {
+      case None if who.contains("@") =>
+        val email = who.trim
+        idp.preload(email)(u => IO.whenA(u.email.exists(_.equalsIgnoreCase(email)))(users.preRegister(u))) *>
+          users.resolve(email)
+      case found => IO.pure(found)
+    }
 
   private def patchMember(req: Request[IO], id: UUID, uid: UUID): IO[Response[IO]] =
     owner(req, id)(_ =>

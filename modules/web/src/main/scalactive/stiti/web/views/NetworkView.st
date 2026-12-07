@@ -83,8 +83,9 @@ def addMember(s: State, props: Props): Unit = {
       s.member := ""
       Toasts.show(already.fold("メンバーに加えました")(m => s"${m.user.name} さんはすでにメンバーなので、役割を「${NetRole.label(s.memberRole.v)}」にしました"))
       load(s, props)
-    case Failure(x) if x.getMessage.contains("ログインしたことのある") =>
-      Toasts.show(s"この人はまだこのサーバーにログインしていません。${org.scalajs.dom.window.location.origin} に一度ログインしてもらってから、もう一度加えてください。", error = true)
+    // STITI-2006（その人が見つからない）. エラーの応答は文言だけが届くので、文言で見分ける
+    case Failure(x) if x.getMessage.contains("stiti を使える人") =>
+      Toasts.show("この人が見つかりませんでした。メールアドレスが合っているか、sruru でこの人が stiti を使えるようになっているかを確かめてください。", error = true)
     case Failure(x) => Toasts.error(x)
   }
 }
@@ -174,7 +175,7 @@ def changeAddress(s: State, props: Props, d: NetDeviceDto): Unit =
           <select v-model="s.memberRole" aria-label="加える人の役割"><option v-for="r in NetRole.all" :value="r">{{ NetRole.label(r) }}</option></select>
           <button type="submit" class="small">加える</button>
         </form>
-        <p v-if="owner(s)" class="muted small">一度このサーバーにログインしたことのある人を加えられます。メンバーは自分の端末をネットワークに入れられます。管理者はメンバー・端末・仮想 IP・設定を変えられます。</p>
+        <p v-if="owner(s)" class="muted small">sruru で stiti を使える人を、メールアドレスで加えられます（まだログインしたことのない人も加えられます）。メンバーは自分の端末をネットワークに入れられます。管理者はメンバー・端末・仮想 IP・設定を変えられます。</p>
       </section>
       <section v-if="owner(s)" class="panel">
         <h2>設定</h2>

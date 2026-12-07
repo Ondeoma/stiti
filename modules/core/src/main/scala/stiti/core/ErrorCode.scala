@@ -33,7 +33,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case CidrLocked extends ErrorCode("STITI-2004", 409, "端末がいる間は CIDR を変えられません")
   case NoFreeCidr extends ErrorCode("STITI-2005", 409, "空いている既定の CIDR がありません。CIDR を指定してください")
   case NetworkLimitReached extends ErrorCode("STITI-2015", 409, "作れるネットワークの数（50 個）に達しています。使わないネットワークを消してください")
-  case MemberUserNotFound extends ErrorCode("STITI-2006", 404, "そのユーザーが見つかりません（一度ログインしたことのある人のメールアドレスを入れてください）")
+  case MemberUserNotFound extends ErrorCode("STITI-2006", 404, "その人が見つかりません（sruru で stiti を使える人のメールアドレスを入れてください）")
   case MemberNotFound extends ErrorCode("STITI-2007", 404, "メンバーが見つかりません")
   case LastOwner extends ErrorCode("STITI-2008", 409, "最後の管理者は外せません。先にほかの人を管理者にしてください")
   case RoleInvalid extends ErrorCode("STITI-2009", 400, "役割は owner か member です")

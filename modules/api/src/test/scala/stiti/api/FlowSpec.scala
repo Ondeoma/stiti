@@ -14,6 +14,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.Authorization
 import org.typelevel.ci.CIString
+import sbirds.auth.{IdpDirectory, IdpUser, OidcConfig}
 import sbirds.db.*
 import stiti.core.{NodeKey, Relay, Stun}
 import stiti.db.*
@@ -72,6 +73,10 @@ class FlowSpec extends munit.CatsEffectSuite {
       )
       sess = new SessionAuth(users, cfg)
       auth = new DeviceAuth(devices)
+      idp = new IdpDirectory(
+        Client.fromHttpApp(fakeDirectory),
+        Some(OidcConfig("http://sruru.test", "stiti", "secret", "http://localhost:0/auth/callback"))
+      )
       c <- Resource.eval(ControlRoutes.create(devices, auth, bus, cfg))
       wsc <- sbirds.http.JdkWebSocket.client()
       mesh1 <- RelayMesh.resource(ClusterConfig("n1", "", meshSecret), wsc)
@@ -91,7 +96,7 @@ class FlowSpec extends munit.CatsEffectSuite {
             users,
             sess,
             cfg,
-            new NetworkRoutes(networks, devices, users, bus, sess).routes <+>
+            new NetworkRoutes(networks, devices, users, bus, idp, sess).routes <+>
               new DeviceRoutes(devices, networks, auth, bus, sess, cfg).routes
           )).orNotFound
         }.build
@@ -108,6 +113,21 @@ class FlowSpec extends munit.CatsEffectSuite {
 
   private val fixture = ResourceSuiteLocalFixture("env", env)
   override def munitFixtures = List(fixture)
+
+  /** sruru の利用者（まだ stiti にログインしたことのない人）. */
+  private val idpUsers = List(
+    IdpUser("sruru:hanako", "花子", Some("hanako@example.com")),
+    IdpUser("sruru:ohanako", "大花子", Some("ohanako@example.com"))
+  )
+
+  /** sruru の `GET /api/directory/users` の代わり（本物と同じく、名前・メールアドレスの部分一致で探す）. */
+  private val fakeDirectory: HttpApp[IO] = HttpApp[IO] { req =>
+    val q = req.uri.query.params.getOrElse("q", "").toLowerCase
+    val found = idpUsers.filter(u => u.name.toLowerCase.contains(q) || u.email.exists(_.toLowerCase.contains(q)))
+    IO.pure(Response[IO](Status.Ok).withEntity(Json.obj("users" -> found.map(u =>
+      Json.obj("sub" -> u.sub.asJson, "name" -> u.name.asJson, "email" -> u.email.asJson)
+    ).asJson)))
+  }
 
   // ---------------------------------------------------------------- 呼び出しの補助
 
@@ -549,6 +569,43 @@ class FlowSpec extends munit.CatsEffectSuite {
           _ <- a2._2
         } yield ()
       }
+    } yield ()
+  }
+
+  test("先に登録した sruru の利用者は、メールアドレスで見つかり、ログインしたときに同じ利用者になる") {
+    val e = fixture()
+    val u = IdpUser(s"sruru:${UUID.randomUUID()}", "先に登録", Some("Pre@Example.com"))
+    for {
+      _ <- e.users.preRegister(u)
+      _ <- e.users.preRegister(u.copy(name = "別の名前")) // すでにあれば何もしない
+      found <- e.users.resolve("pre@example.com")
+      _ = assertEquals(found.map(_.name), Some("先に登録"))
+      logged <- e.users.upsert(u.sub, "先に登録", u.email, None)
+      _ = assertEquals(Some(logged.id), found.map(_.id))
+    } yield ()
+  }
+
+  test("メンバー: まだログインしたことのない sruru の利用者をメールアドレスで加えられ、部分一致しただけの人は登録しない") {
+    val e = fixture()
+    def add(cookie: String, netId: UUID, who: String) =
+      call(e, Method.POST, s"/api/networks/$netId/members", Some(MemberReq(who).asJson), cookie = Some(cookie))
+    for {
+      owner <- login(e, "sruru-owner")
+      (_, net) <- call(e, Method.POST, "/api/networks", Some(NetworkReq("先に登録").asJson), cookie = Some(owner))
+      netId = net.hcursor.get[UUID]("id").toOption.get
+      // sruru は「hanako@example.com」で花子・大花子の 2 人を返すが、メールアドレスがそのまま一致する花子だけを登録する
+      (s1, b1) <- add(owner, netId, "Hanako@Example.com")
+      _ = assertEquals(s1, Status.NoContent, b1.noSpaces)
+      (_, detail) <- call(e, Method.GET, s"/api/networks/$netId", cookie = Some(owner))
+      names = detail.hcursor.downField("members").as[List[MemberDto]].toOption.get.map(_.user.name)
+      _ = assert(names.contains("花子"), names)
+      ohanako <- e.users.resolve("ohanako@example.com")
+      _ = assertEquals(ohanako, None)
+      // 部分一致しただけ（だれのメールアドレスとも同じでない）なら、だれも登録せず見つからない
+      (s2, b2) <- add(owner, netId, "nako@example.com")
+      _ = assertEquals((s2, b2.hcursor.get[String]("code").toOption), (Status.NotFound, Some("STITI-2006")))
+      hanako <- e.users.resolve("hanako@example.com")
+      _ = assertEquals(hanako.map(_.sub), Some("sruru:hanako"))
     } yield ()
   }
 

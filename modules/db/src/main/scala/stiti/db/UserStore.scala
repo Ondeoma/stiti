@@ -6,6 +6,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import sbirds.auth.IdpUser
 import stiti.shared.*
 
 import java.time.Instant
@@ -49,6 +50,15 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
             avatar_url = excluded.avatar_url, last_login_at = now()
           returning""" ++ cols).query[User].unique
   )
+
+  /**
+   * まだ一度もログインしたことのない IdP（sruru）の利用者を、ネットワークのメンバーに加えられるよう先に登録する（すでにあれば何もしない）.
+   * sub だけで結び付け、last_login_at は空のまま. ログインしたときに upsert が同じ行の名前・メール・アイコンを IdP の値に合わせる.
+   */
+  def preRegister(u: IdpUser): IO[Unit] = tx(
+    sql"""insert into app_user (id, sub, name, email) values (${UUID.randomUUID()}, ${u.sub}, ${u.name}, ${u.email})
+          on conflict (sub) do nothing""".update.run
+  ).void
 
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
