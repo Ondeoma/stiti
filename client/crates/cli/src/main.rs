@@ -319,7 +319,7 @@ mod tests {
                         address: "100.80.1.3".into(),
                         online: true,
                         route: Route::Direct,
-                        endpoint: Some("198.51.100.7:41641".into()),
+                        endpoint: Some("198.51.100.7:51820".into()),
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -328,7 +328,7 @@ mod tests {
             }],
         };
         let t = format_status(&st);
-        assert!(t.contains("接続済み") && t.contains("使用中") && t.contains("直接 198.51.100.7:41641"));
+        assert!(t.contains("接続済み") && t.contains("使用中") && t.contains("直接 198.51.100.7:51820"));
         assert!(t.contains("90 日ごと"));
         assert_eq!(clean("a\u{1b}[2Jb\n"), "a?[2Jb\n");
         assert_eq!(clean("ab\u{202E}cd\u{200B}"), "ab?cd?", "向きを変える文字・ゼロ幅の文字も伏せる");

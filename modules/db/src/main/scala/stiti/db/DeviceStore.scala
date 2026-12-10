@@ -1,6 +1,7 @@
 package stiti.db
 
 import sbirds.db.*
+import cats.data.EitherT
 import cats.effect.*
 import cats.syntax.all.*
 import doobie.*
@@ -50,37 +51,48 @@ object DeviceStore {
   }
 }
 
-/** 端末・登録の申し込み・Netmap. */
-final class DeviceStore(xa: Transactor[IO]) extends TxStore(xa) {
+/**
+ * 端末・登録の申し込み・Netmap.
+ * reauthDays は、持ち主が最後にログインしてから端末を使える日数（0 なら無期限. UserCols.active）.
+ */
+final class DeviceStore(xa: Transactor[IO], reauthDays: Int = 0) extends TxStore(xa) {
 
   private val rowCols = fr"d.id, d.user_id, d.name, d.os, d.node_key, u.name"
 
+  /** 持ち主が使える状態か（無効にされていない・ログインの期限内）. */
+  private val ownerActive: Fragment = UserCols.active("u", reauthDays)
+
   // ---------------------------------------------------------------- 登録の申し込み
 
+  /**
+   * 申し込みを記録する. 同じ鍵（clientKey. IPv6 は /64）の承認待ちは maxPending 件までにし、超える分は古いものから消す
+   * （断ると、同じ NAT の後ろのだれかが溜めただけで、ほかの人が登録できなくなるため）.
+   */
   def startAuth(codeHash: Array[Byte],
                 userCode: String,
                 name: String,
                 os: String,
                 nodeKey: String,
                 clientIp: Option[String],
-                expires: Instant): IO[Unit] = tx(
-    sql"""insert into device_auth (code_hash, user_code, name, os, node_key, client_ip, expires_at)
-          values ($codeHash, $userCode, $name, $os, $nodeKey, $clientIp, $expires)""".update.run.void
+                clientKey: Option[String],
+                expires: Instant,
+                maxPending: Int): IO[Unit] = tx(
+    clientKey.traverse_(k =>
+      sql"""delete from device_auth where code_hash in (
+              select code_hash from device_auth where client_key = $k and device_id is null and expires_at > now()
+              order by created_at desc offset ${(maxPending - 1).max(0)})""".update.run
+    ) *>
+      sql"""insert into device_auth (code_hash, user_code, name, os, node_key, client_ip, client_key, expires_at)
+          values ($codeHash, $userCode, $name, $os, $nodeKey, $clientIp, $clientKey, $expires)""".update.run.void
   )
 
-  /** 承認を待っている申し込み（期限内で、まだ承認されていないもの）. */
-  def pendingAuth(userCode: String): IO[Option[DeviceAuthDto]] = tx(
-    sql"""select user_code, name, os, node_key, client_ip, created_at, expires_at from device_auth
+  /** 承認を待っている申し込み（期限内で、まだ承認されていないもの）と、申し込んだ人の鍵（clientKey）. */
+  def pendingAuth(userCode: String): IO[Option[(DeviceAuthDto, Option[String])]] = tx(
+    sql"""select user_code, name, os, node_key, client_ip, created_at, expires_at, client_key from device_auth
           where user_code = $userCode and device_id is null and expires_at > now()"""
-      .query[(String, String, String, String, Option[String], Instant, Instant)].option.map(_.map(r =>
-        DeviceAuthDto(r._1, r._2, r._3, r._4, r._5, r._6.toString, r._7.toString)
+      .query[(String, String, String, String, Option[String], Instant, Instant, Option[String])].option.map(_.map(r =>
+        (DeviceAuthDto(r._1, r._2, r._3, r._4, r._5, r._6.toString, r._7.toString), r._8)
       ))
-  )
-
-  /** その IP からの、承認を待っている申し込みの数（申し込みを溜め込ませない）. */
-  def pendingFrom(ip: String): IO[Int] = tx(
-    sql"select count(*)::int from device_auth where client_ip = $ip and device_id is null and expires_at > now()"
-      .query[Int].unique
   )
 
   /**
@@ -95,22 +107,24 @@ final class DeviceStore(xa: Transactor[IO]) extends TxStore(xa) {
               networks: List[UUID],
               join: (UUID, UUID) => ConnectionIO[Either[ErrorCode, List[UUID]]])
     : IO[Either[ErrorCode, Approved]] = tx(
-    sql"""select name, os, node_key from device_auth
-          where user_code = $userCode and device_id is null and expires_at > now() for update"""
-      .query[(String, String, String)].option.flatMap {
-        case None => ErrorCode.DeviceAuthNotFound.asLeft[Approved].pure[ConnectionIO]
-        case Some((reqName, os, key)) =>
-          sql"select user_id from device where node_key = $key".query[UUID].option.flatMap {
-            case Some(owner) if owner != userId => ErrorCode.DeviceKeyTaken.asLeft[Approved].pure[ConnectionIO]
-            case Some(_) => ErrorCode.DeviceAlreadyRegistered.asLeft[Approved].pure[ConnectionIO]
-            case None =>
-              sql"select count(*)::int from device where user_id = $userId".query[Int].unique.flatMap { n =>
-                if n >= DeviceStore.MaxDevicesPerUser then
-                  ErrorCode.DeviceLimitReached.asLeft[Approved].pure[ConnectionIO]
-                else createAndJoin(userCode, userId, name.getOrElse(reqName), os, key, networks, join).map(_.asRight)
-              }
-          }
-      }
+    (for {
+      req <- EitherT.fromOptionF(
+        sql"""select name, os, node_key from device_auth
+              where user_code = $userCode and device_id is null and expires_at > now() for update"""
+          .query[(String, String, String)].option,
+        ErrorCode.DeviceAuthNotFound
+      )
+      (reqName, os, key) = req
+      owner <- EitherT.liftF(sql"select user_id from device where node_key = $key".query[UUID].option)
+      _ <- EitherT.fromEither[ConnectionIO](owner match {
+        case Some(o) if o != userId => Left(ErrorCode.DeviceKeyTaken)
+        case Some(_) => Left(ErrorCode.DeviceAlreadyRegistered)
+        case None => Right(())
+      })
+      n <- EitherT.liftF(sql"select count(*)::int from device where user_id = $userId".query[Int].unique)
+      _ <- EitherT.cond[ConnectionIO](n < DeviceStore.MaxDevicesPerUser, (), ErrorCode.DeviceLimitReached)
+      a <- EitherT.liftF(createAndJoin(userCode, userId, name.getOrElse(reqName), os, key, networks, join))
+    } yield a).value
   ).recover(DeviceStore.keyTaken[Approved])
 
   private def createAndJoin(userCode: String,
@@ -157,18 +171,29 @@ final class DeviceStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- 端末
 
+  /** 端末のトークンで分かる端末（持ち主が使えない状態なら None）. */
   def byToken(hash: Array[Byte]): IO[Option[DeviceRow]] = tx(
     (fr"select" ++ rowCols ++
-      fr"from device d join app_user u on u.id = d.user_id where d.token_hash = $hash and not u.disabled")
+      fr"from device d join app_user u on u.id = d.user_id where d.token_hash = $hash and" ++ ownerActive)
       .query[DeviceRow].option
   )
 
-  /** 端末と持ち主（持ち主が無効にされていれば None. つないでいる接続も、次の変化で切る）. */
-  def row(id: UUID): IO[Option[DeviceRow]] =
-    tx((fr"select" ++ rowCols ++
-      fr"from device d join app_user u on u.id = d.user_id where d.id = $id and not u.disabled").query[
-      DeviceRow
-    ].option)
+  private def rowC(id: UUID): ConnectionIO[Option[DeviceRow]] =
+    (fr"select" ++ rowCols ++ fr"from device d join app_user u on u.id = d.user_id where d.id = $id and" ++ ownerActive)
+      .query[DeviceRow].option
+
+  /**
+   * 端末と持ち主（持ち主が使えない状態なら None）. つないでいる接続は、変更の知らせと定期の確かめ（ControlRoutes・RelayRoutes）で
+   * これを読み直し、None なら切る.
+   */
+  def row(id: UUID): IO[Option[DeviceRow]] = tx(rowC(id))
+
+  /** 端末の持ち主（持ち主の状態は見ない. 無効にされた人の端末を、ネットワークの管理者が外せるように）. */
+  def ownerOf(id: UUID): IO[Option[UUID]] = tx(sql"select user_id from device where id = $id".query[UUID].option)
+
+  /** その人の端末と、同じネットワークにいる端末（利用者を無効にしたときに Netmap を配り直す相手）. */
+  def affectedByUser(userId: UUID): IO[List[UUID]] =
+    tx(sql"select id from device where user_id = $userId".query[UUID].to[List].flatMap(affectedC))
 
   /** 自分の端末（入っているネットワークと仮想 IP も）. */
   def list(userId: UUID): IO[List[DeviceDto]] = tx(
@@ -271,28 +296,33 @@ final class DeviceStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /** 中継で送ってよい相手（同じネットワークにいる端末のノード鍵）. */
   def peerKeys(id: UUID): IO[Set[String]] = tx(
-    sql"""select distinct d.node_key from network_device nd1
+    (fr"""select distinct d.node_key from network_device nd1
           join network_device nd2 on nd2.network_id = nd1.network_id and nd2.device_id <> nd1.device_id
           join device d on d.id = nd2.device_id join app_user u on u.id = d.user_id
-          where nd1.device_id = $id and not u.disabled""".query[String].to[Set]
+          where nd1.device_id = $id and""" ++ ownerActive).query[String].to[Set]
   )
 
   // ---------------------------------------------------------------- Netmap
 
-  /** その端末の Netmap（入っているネットワークと、それぞれの相手）. */
-  def netmap(id: UUID): IO[List[NetRow]] = tx(
+  /**
+   * その端末と Netmap（入っているネットワークと、それぞれの相手）を 1 つのトランザクションで読む.
+   * 持ち主が使えない状態なら None.
+   */
+  def netmapOf(id: UUID): IO[Option[(DeviceRow, List[NetRow])]] =
+    tx(rowC(id).flatMap(_.traverse(r => netmapC(id).map(r -> _))))
+
+  private def netmapC(id: UUID): ConnectionIO[List[NetRow]] =
     sql"""select n.id, n.name, n.cidr::text, host(nd.address) from network_device nd join network n on n.id = nd.network_id
           where nd.device_id = $id order by n.name, n.id"""
       .query[(UUID, String, String, String)].to[List].flatMap { nets =>
         (fr"select nd.network_id, d.id, d.name, u.name, d.os, d.node_key, host(nd.address), d.endpoints," ++
           DeviceSql.online("d") ++ fr""", d.last_seen
           from network_device nd join device d on d.id = nd.device_id join app_user u on u.id = d.user_id
-          where nd.network_id = any(${nets.map(_._1).toArray}) and nd.device_id <> $id and not u.disabled
-          order by nd.address""")
+          where nd.network_id = any(${nets.map(_._1).toArray}) and nd.device_id <> $id and""" ++ ownerActive ++
+          fr"order by nd.address")
           .query[(UUID, PeerRow)].to[List].map { ps =>
             val by = ps.groupMap(_._1)(_._2)
             nets.map(n => NetRow(n._1, n._2, n._3, n._4, by.getOrElse(n._1, Nil)))
           }
       }
-  )
 }

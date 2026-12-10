@@ -200,9 +200,7 @@ object RelayMesh {
   private val IdleTimeout = 45.seconds
 
   /** ノードの URL（NODE_URL. http・https）から、中継どうしの WebSocket の URL を作る. */
-  def meshUrl(nodeUrl: String): String =
-    (if nodeUrl.startsWith("https://") then "wss://" + nodeUrl.stripPrefix("https://")
-     else "ws://" + nodeUrl.stripPrefix("http://")).stripSuffix("/") + "/relay/mesh"
+  def meshUrl(nodeUrl: String): String = WsUrl.of(nodeUrl, "/relay/mesh")
 
   def resource(cfg: ClusterConfig, wsc: WSClient[IO]): Resource[IO, RelayMesh] =
     Resource.make(

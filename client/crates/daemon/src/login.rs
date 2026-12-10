@@ -106,7 +106,9 @@ impl Daemon {
         Ok(res)
     }
 
-    /// 同じサーバーに登録し直すときは、同じノード鍵を使う（サーバーは同じ端末として扱う）
+    /// 同じサーバーに登録し直すときは、同じノード鍵を使う.
+    /// サーバーは同じ鍵の端末がすでにあれば承認を断る（STITI-3008）ので、登録し直すのは、サーバーの端末の一覧で消した後
+    /// （消された端末のトークンは使えなくなる）
     async fn node_secret(&self, url: &str) -> Result<String> {
         if let Some(e) = self.inner.lock().await.state.server(url) {
             return Ok(e.private_key.clone());

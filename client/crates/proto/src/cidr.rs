@@ -77,13 +77,17 @@ const FORBIDDEN: [(Cidr, &str); 5] = [
     (Cidr { addr: Ipv4Addr::new(240, 0, 0, 0), prefix: 4 }, "240.0.0.0/4（予約・ブロードキャスト）"),
 ];
 
-/// 相手に送ってよいアドレスか（ループバック・未指定・マルチキャスト・ブロードキャスト・ポート 0 は除く）
+/// 相手に送ってよいアドレスか（ループバック・未指定・マルチキャスト・ブロードキャスト・リンクローカル・ポート 0 は除く）.
+/// サーバーの `stiti.core.Endpoint.valid` と同じ決まり（docs/design.md の「エンドポイントの決まり」. テストも同じ例で確かめる）
 pub fn is_routable(a: &std::net::SocketAddr) -> bool {
     let ip = a.ip();
     let bad = ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
-        || matches!(ip, std::net::IpAddr::V4(v4) if v4.is_broadcast());
+        || match ip {
+            std::net::IpAddr::V4(v4) => v4.is_broadcast() || v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => v6.is_unicast_link_local(),
+        };
     !bad && a.port() != 0
 }
 
@@ -135,8 +139,22 @@ mod tests {
         for f in ["127.0.0.0/16", "0.0.0.0/16", "169.254.0.0/24", "224.0.0.0/24", "255.255.255.0/30", "0.0.0.0/0"] {
             assert!(f.parse::<Cidr>().unwrap().forbidden().is_some(), "{f}");
         }
-        assert!(is_routable(&"198.51.100.7:41641".parse().unwrap()));
-        for a in ["127.0.0.1:1", "0.0.0.0:1", "224.0.0.1:1", "255.255.255.255:1", "198.51.100.7:0", "[::1]:1"] {
+        // サーバーの CoreSpec（エンドポイントの決まり）と同じ例
+        for a in ["198.51.100.7:51820", "10.0.0.2:1", "[2001:db8::1]:51820"] {
+            assert!(is_routable(&a.parse().unwrap()), "{a}");
+        }
+        for a in [
+            "127.0.0.1:1",
+            "0.0.0.0:1",
+            "224.0.0.1:1",
+            "255.255.255.255:1",
+            "169.254.1.1:1",
+            "198.51.100.7:0",
+            "[::1]:1",
+            "[::]:1",
+            "[fe80::1]:1",
+            "[ff02::1]:1",
+        ] {
             assert!(!is_routable(&a.parse().unwrap()), "{a}");
         }
     }

@@ -76,22 +76,22 @@ mod tests {
     #[test]
     fn filters() {
         let raw: Vec<String> = [
-            "198.51.100.7:41641",
-            "127.0.0.1:41641",
+            "198.51.100.7:51820",
+            "127.0.0.1:51820",
             "0.0.0.0:1",
             "224.0.0.1:5",
             "x",
             "198.51.100.8:0",
-            "[2001:db8::1]:41641",
+            "[2001:db8::1]:51820",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         let tun: Cidr = "100.80.1.0/24".parse().unwrap();
         let mut raw = raw;
-        raw.push("100.80.1.9:41641".into());
+        raw.push("100.80.1.9:51820".into());
         let got: Vec<String> = peer_endpoints(&raw, &[tun]).iter().map(|a| a.to_string()).collect();
-        assert_eq!(got, vec!["198.51.100.7:41641"], "IPv6・仮想のネットワークの中も除く");
+        assert_eq!(got, vec!["198.51.100.7:51820"], "IPv6・仮想のネットワークの中も除く");
         let many: Vec<String> = (1..40).map(|i| format!("198.51.100.{i}:1")).collect();
         assert_eq!(peer_endpoints(&many, &[]).len(), MAX_ENDPOINTS);
         assert!(!usable_local(Ipv4Addr::new(100, 80, 1, 2), &[tun]), "仮想 IP は知らせない");

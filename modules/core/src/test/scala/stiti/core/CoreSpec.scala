@@ -60,11 +60,11 @@ class CoreSpec extends munit.FunSuite {
   }
 
   test("エンドポイント（ip:port と [v6]:port）") {
-    assert(Endpoint.valid("203.0.113.5:41641"))
-    assert(Endpoint.valid("[2001:db8::1]:41641"))
-    assert(!Endpoint.valid("example.com:41641")) // 名前は引かない
-    assert(!Endpoint.valid("[bad.cafe]:41641")) // [] の中も名前は引かない（IPv6 のリテラルだけ）
-    assert(!Endpoint.valid("[abc]:41641"))
+    assert(Endpoint.valid("203.0.113.5:51820"))
+    assert(Endpoint.valid("[2001:db8::1]:51820"))
+    assert(!Endpoint.valid("example.com:51820")) // 名前は引かない
+    assert(!Endpoint.valid("[bad.cafe]:51820")) // [] の中も名前は引かない（IPv6 のリテラルだけ）
+    assert(!Endpoint.valid("[abc]:51820"))
     assert(!Endpoint.valid("203.0.113.5:0"))
     assert(!Endpoint.valid("203.0.113.5"))
     assertEquals(
@@ -72,6 +72,35 @@ class CoreSpec extends munit.FunSuite {
       List("1.2.3.4:5", "5.6.7.8:9")
     )
     assertEquals(Endpoint.clean((1 to 30).map(i => s"10.0.0.$i:1000").toList).size, Endpoint.Max)
+  }
+
+  // エンドポイントの決まり（docs/design.md）. 端末側の stiti_proto::cidr::is_routable のテストと同じ例
+  test("エンドポイント: ループバック・未指定・マルチキャスト・ブロードキャスト・リンクローカル・ポート 0 は使わない") {
+    for (e <- List("198.51.100.7:51820", "10.0.0.2:1", "[2001:db8::1]:51820")) assert(Endpoint.valid(e), e)
+    for (
+      e <- List(
+        "127.0.0.1:1",
+        "0.0.0.0:1",
+        "224.0.0.1:1",
+        "255.255.255.255:1",
+        "169.254.1.1:1",
+        "198.51.100.7:0",
+        "[::1]:1",
+        "[::]:1",
+        "[fe80::1]:1",
+        "[ff02::1]:1"
+      )
+    ) assert(!Endpoint.valid(e), e)
+  }
+
+  test("エンドポイント: つないできた IP と違うグローバルなアドレスは 2 個まで（LAN・CGNAT の中は数えない）") {
+    val eps = List("203.0.113.1:1", "203.0.113.2:1", "203.0.113.3:1", "198.51.100.7:1", "10.0.0.2:1", "100.80.1.2:1")
+    assertEquals(
+      Endpoint.clean(eps, Some("198.51.100.7")),
+      List("203.0.113.1:1", "203.0.113.2:1", "198.51.100.7:1", "10.0.0.2:1", "100.80.1.2:1")
+    )
+    // つないできた IP が分からなければ絞らない
+    assertEquals(Endpoint.clean(eps), eps)
   }
 
   private def bindingRequest(tx: Array[Byte]): Array[Byte] =
@@ -82,7 +111,7 @@ class CoreSpec extends munit.FunSuite {
     assertEquals(Stun.parseBindingRequest(bindingRequest(tx)).map(_.toList), Some(tx.toList))
     for (
       from <- List(
-        new InetSocketAddress(InetAddress.getByName("203.0.113.5"), 41641),
+        new InetSocketAddress(InetAddress.getByName("203.0.113.5"), 51820),
         new InetSocketAddress(InetAddress.getByName("2001:db8::1"), 3478)
       )
     ) {

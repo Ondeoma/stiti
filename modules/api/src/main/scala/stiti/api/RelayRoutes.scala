@@ -61,8 +61,9 @@ final class RelayRoutes private (devices: DeviceStore,
     val register = conns.register(dev.nodeKey, out, None) <* mesh.traverse_(_.announce(raw, present = true))
     val unregister = (id: UUID) =>
       conns.unregister(dev.nodeKey, id).flatMap(cur => IO.whenA(cur)(mesh.traverse_(_.announce(raw, present = false))))
-    // 同じネットワークの相手が変わったら、送ってよい相手を読み直す. 端末が消された・鍵が替わったら切る
-    val updates = bus.changes(dev.id).evalMap(_ =>
+    // 同じネットワークの相手が変わったら、送ってよい相手を読み直す. 端末が消された・鍵が替わった・持ち主が使えなくなったら切る.
+    // 変更の知らせ（NOTIFY）を取りこぼしても古い相手に送り続けないよう、RecheckEvery ごとにも読み直す
+    val updates = bus.changes(dev.id).merge(Stream.awakeEvery[IO](RelayRoutes.RecheckEvery).void).evalMap(_ =>
       devices.row(dev.id).flatMap {
         case Some(r) if r.nodeKey == dev.nodeKey => devices.peerKeys(dev.id).flatMap(allowed.set)
         case _ => out.close(None)
@@ -109,6 +110,9 @@ final class RelayRoutes private (devices: DeviceStore,
 }
 
 object RelayRoutes {
+
+  /** 送ってよい相手・端末の状態を、変更の知らせがなくても読み直す間隔. */
+  val RecheckEvery: FiniteDuration = 1.minute
 
   /** 端末ごとに送れる量の既定（毎秒 2MB）. */
   val DefaultRate: Long = 2L * 1024 * 1024

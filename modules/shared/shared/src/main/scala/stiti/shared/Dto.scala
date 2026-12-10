@@ -20,6 +20,7 @@ final case class UserBrief(id: UUID, name: String, email: Option[String], avatar
 /**
  * avatarUploaded は、自分で保存したアイコンがあるか（なければ avatarUrl は IdP の画像）.
  * appNames は sbirds のアプリの表示名（slug → 名前. 自身は "_self"）. Cookie のセッションで /api/me を読んだときだけ入る.
+ * admin は、サーバー全体の管理者（ADMIN_SUBS. 利用者を無効にできる）か.
  */
 final case class MeDto(id: UUID,
                        name: String,
@@ -27,8 +28,9 @@ final case class MeDto(id: UUID,
                        avatarUrl: Option[String],
                        timezone: String,
                        avatarUploaded: Boolean,
-                       appNames: Map[String, String] = Map.empty)
-  derives Encoder.AsObject, Decoder {
+                       appNames: Map[String, String] = Map.empty,
+                       admin: Boolean = false)
+  derives Encoder.AsObject, ConfiguredDecoder {
   def brief: UserBrief = UserBrief(id, name, email, avatarUrl)
 }
 
@@ -116,15 +118,32 @@ final case class DeviceDto(id: UUID,
 
 final case class RenameReq(name: String) derives Encoder.AsObject, Decoder
 
-/** 承認の画面で見せる、登録の申し込み. clientIp は申し込んだ IP（自分が始めたものかを確かめる手がかり）. */
+/**
+ * 承認の画面で見せる、登録の申し込み. clientIp は申し込んだ IP（自分が始めたものかを確かめる手がかり）.
+ * sameNetwork は、申し込んだ IP と承認する人の IP が同じか（IPv6 は /64 で比べる）. 違えば、他人の申し込みの疑いがある.
+ */
 final case class DeviceAuthDto(userCode: String,
                                name: String,
                                os: String,
                                nodeKey: String,
                                clientIp: Option[String],
                                requestedAt: String,
-                               expiresAt: String)
-  derives Encoder.AsObject, Decoder
+                               expiresAt: String,
+                               sameNetwork: Boolean = false)
+  derives Encoder.AsObject, ConfiguredDecoder
+
+/** 端末の登録の申し込み（端末から. ログインなしで呼べる）. nodeKey は WireGuard の公開鍵（base64）. */
+final case class DeviceStartReq(name: String = "", os: String = "", nodeKey: String = "")
+  derives Encoder.AsObject, ConfiguredDecoder
+
+/** 端末がトークンを受け取る（申し込みで受け取った deviceCode で）. */
+final case class DeviceTokenReq(deviceCode: String = "") derives Encoder.AsObject, ConfiguredDecoder
+
+/** 確認用のコードで、承認を待っている申し込みを見る. */
+final case class UserCodeReq(userCode: String = "") derives Encoder.AsObject, ConfiguredDecoder
+
+/** ノード鍵を替える（端末のトークンで）. */
+final case class NodeKeyReq(nodeKey: String = "") derives Encoder.AsObject, ConfiguredDecoder
 
 /** 承認. networks は入れるネットワーク（自分がメンバーのもの）. name を省くと端末が名乗った名前. */
 final case class ApproveReq(userCode: String, networks: List[UUID] = Nil, name: Option[String] = None)
@@ -165,3 +184,13 @@ final case class ApiTokenReq(name: String, scope: String, expiresInDays: Option[
 
 /** 作ったときだけ token（秘密の値）を返す. */
 final case class ApiTokenCreated(info: ApiTokenDto, token: String) derives Encoder.AsObject, Decoder
+
+// ------------------------------------------------------------------ サーバー全体の管理
+
+/** 管理者の画面の利用者. devices は登録している端末の数. */
+final case class AdminUserDto(id: UUID,
+                              name: String,
+                              email: Option[String],
+                              disabled: Boolean,
+                              lastLoginAt: Option[String],
+                              devices: Int) derives Encoder.AsObject, Decoder

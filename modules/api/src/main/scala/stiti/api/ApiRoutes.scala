@@ -19,10 +19,14 @@ object ApiRoutes {
     val all = BodyLimit(MaxBody, ErrorCode.RequestTooLarge)(rest)
     // IP ごとの回数の制限（数え方は全サービス共通. sbirds-lib の RateLimit.standard）.
     // ログインせずに呼べる端末の登録も数える（申し込みは auth の枠、承認を待つ確かめは 2 秒ごとなので public の枠）.
-    // 確認用のコードで申し込みを見る・承認するのも auth の枠で数える（コードの総当たりを防ぐ）
+    // 確認用のコードで申し込みを見る・承認するのも auth の枠で数える（コードの総当たりを防ぐ）.
+    // メンバーの追加も auth の枠で数える（1 回ごとに IdP に問い合わせ、だれがいるかを探る手段にもなるため）
     sbirds.http.RateLimit.standard(all, cfg.rateLimit, ErrorCode.TooManyRequests)(b => {
       case sbirds.http.RateLimit.Path("api" :: "device" :: ("start" | "auth" | "approve") :: Nil) => b.auth
       case sbirds.http.RateLimit.Path("api" :: "device" :: "token" :: Nil) => b.public
+      case req @ sbirds.http.RateLimit.Path("api" :: "networks" :: _ :: "members" :: Nil)
+          if req.method == Method.POST =>
+        b.auth
     })
   }
 

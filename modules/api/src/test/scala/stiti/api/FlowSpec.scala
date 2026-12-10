@@ -4,6 +4,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import com.comcast.ip4s.*
 import doobie.implicits.*
+import doobie.postgres.implicits.*
 import io.circe.Json
 import io.circe.parser.parse
 import io.circe.syntax.*
@@ -47,7 +48,8 @@ class FlowSpec extends munit.CatsEffectSuite {
                        base3: String,
                        http: Client[IO],
                        users: UserStore,
-                       sess: SessionAuth)
+                       sess: SessionAuth,
+                       xa: doobie.Transactor[IO])
 
   private val meshSecret = "mesh-test-secret-0123456789"
 
@@ -69,7 +71,8 @@ class FlowSpec extends munit.CatsEffectSuite {
         // テストは同じ IP から何度も登録するので、回数の制限を緩める
         rateLimit = sbirds.http.RateLimitConfig(authPerMinute = 10000, publicPerMinute = 10000),
         relayUrl = Some("ws://relay.test/relay"),
-        stun = List("127.0.0.1:3478")
+        stun = List("127.0.0.1:3478"),
+        admins = Set("dev:root")
       )
       sess = new SessionAuth(users, cfg)
       auth = new DeviceAuth(devices)
@@ -97,7 +100,8 @@ class FlowSpec extends munit.CatsEffectSuite {
             sess,
             cfg,
             new NetworkRoutes(networks, devices, users, bus, idp, sess).routes <+>
-              new DeviceRoutes(devices, networks, auth, bus, sess, cfg).routes
+              new DeviceRoutes(devices, networks, auth, bus, sess, cfg).routes <+>
+              new AdminRoutes(users, devices, bus, sess, cfg).routes
           )).orNotFound
         }.build
       http <- EmberClientBuilder.default[IO].build
@@ -109,7 +113,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       nodes = List(ClusterNode("n1", url1), ClusterNode("n2", url2))
       _ <- Resource.eval(mesh1.sync(nodes) *> mesh2.sync(nodes) *> mesh3.sync(List(ClusterNode("n1", url1))))
       _ <- Resource.onFinalize(mesh1.stop *> mesh2.stop *> mesh3.stop)
-    } yield Env(url1, url2, url3, http, users, sess)
+    } yield Env(url1, url2, url3, http, users, sess, xa)
 
   private val fixture = ResourceSuiteLocalFixture("env", env)
   override def munitFixtures = List(fixture)
@@ -233,12 +237,12 @@ class FlowSpec extends munit.CatsEffectSuite {
       addrs =
         detail.hcursor.downField("devices").as[List[NetDeviceDto]].toOption.get.map(d => d.name -> d.address).toMap
       _ = assertEquals(addrs, Map("laptop" -> "100.80.1.1", "server" -> "100.80.1.2"))
+      // hello の前のメッセージは受け付けず、切る
+      _ <- Ws.open(ws(e, "/api/control"), aToken).use { c =>
+        c.send("""{"type":"ping"}""") *> c.text().map(err => assert(err.exists(_.contains("STITI-4002")), err))
+      }
       result <- (Ws.open(ws(e, "/api/control"), aToken), Ws.open(ws(e, "/api/control"), bToken)).tupled.use { (a, b) =>
         for {
-          // hello の前のメッセージは受け付けない
-          _ <- a.send("""{"type":"ping"}""")
-          err <- a.text()
-          _ = assert(err.exists(_.contains("STITI-4002")), err)
           _ <- a.send(s"""{"type":"hello","version":"test","nodeKey":"${key(1)}"}""")
           na <- a.textWhere(isNetmap)
           _ = assertEquals(selfAddress(na.get), List("100.80.1.1"))
@@ -246,9 +250,9 @@ class FlowSpec extends munit.CatsEffectSuite {
           _ <- b.send(s"""{"type":"hello","version":"test","nodeKey":"${key(2)}"}""")
           _ <- b.textWhere(isNetmap)
           // B がエンドポイントを知らせると、A に配り直される（B はオンライン）
-          _ <- b.send("""{"type":"endpoints","endpoints":["198.51.100.7:41641","bad","10.0.0.2:41641"]}""")
+          _ <- b.send("""{"type":"endpoints","endpoints":["198.51.100.7:51820","bad","10.0.0.2:51820"]}""")
           na2 <- a.textWhere(t => isNetmap(t) && peers(t).get("server").exists(_._2.nonEmpty))
-          _ = assertEquals(peers(na2.get)("server"), ("100.80.1.2", List("198.51.100.7:41641", "10.0.0.2:41641"), true))
+          _ = assertEquals(peers(na2.get)("server"), ("100.80.1.2", List("198.51.100.7:51820", "10.0.0.2:51820"), true))
           _ <- a.send("""{"type":"ping"}""")
           pong <- a.textWhere(_.contains("pong"))
           _ = assert(pong.isDefined)
@@ -606,6 +610,146 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals((s2, b2.hcursor.get[String]("code").toOption), (Status.NotFound, Some("STITI-2006")))
       hanako <- e.users.resolve("hanako@example.com")
       _ = assertEquals(hanako.map(_.sub), Some("sruru:hanako"))
+    } yield ()
+  }
+
+  test("申し込み: 確認用のコードを URL に入れず、承認の画面に同じネットワークかを返し、同じ IP の承認待ちは古いものから消す") {
+    val e = fixture()
+    def start(n: Int) =
+      call(e, Method.POST, "/api/device/start", Some(Json.obj("name" -> "p".asJson, "nodeKey" -> key(100 + n).asJson)))
+    for {
+      ivy <- login(e, "ivy")
+      _ <- sql"delete from device_auth".update.run.transact(e.xa)
+      (s1, first) <- start(0)
+      _ = assertEquals(s1, Status.Ok)
+      _ = assert(first.hcursor.get[String]("verifyUrl").toOption.exists(u =>
+        u.endsWith("/device") && !u.contains("code")
+      ))
+      firstCode = first.hcursor.get[String]("userCode").toOption.get
+      (s2, shown) <- call(e, Method.POST, "/api/device/auth", Some(UserCodeReq(firstCode).asJson), cookie = Some(ivy))
+      _ = assertEquals((s2, shown.hcursor.get[Boolean]("sameNetwork").toOption), (Status.Ok, Some(true)))
+      // 11 件目も断らず、いちばん古い申し込みを消す
+      rest <- (1 to 10).toList.traverse(start)
+      _ = assert(rest.forall(_._1 == Status.Ok), rest.map(_._1))
+      pending <- sql"select count(*)::int from device_auth where device_id is null".query[Int].unique.transact(e.xa)
+      _ = assertEquals(pending, 10)
+      (s3, _) <- call(e, Method.POST, "/api/device/auth", Some(UserCodeReq(firstCode).asJson), cookie = Some(ivy))
+      _ = assertEquals(s3, Status.NotFound)
+    } yield ()
+  }
+
+  test("管理者: 利用者を無効にすると、端末の接続が切れ、トークン・API トークン・セッションが使えず、相手の Netmap から消える. 戻せばまた使える") {
+    val e = fixture()
+    for {
+      root <- login(e, "root")
+      judy <- login(e, "judy")
+      kate <- login(e, "kate")
+      (_, net) <-
+        call(e, Method.POST, "/api/networks", Some(NetworkReq("無効化", Some("10.50.0.0/24")).asJson), cookie = Some(judy))
+      netId = net.hcursor.get[UUID]("id").toOption.get
+      _ <- call(
+        e,
+        Method.POST,
+        s"/api/networks/$netId/members",
+        Some(MemberReq("kate@example.com").asJson),
+        cookie = Some(judy)
+      )
+      (jId, jToken) <- register(e, judy, "j1", key(81), List(netId))
+      (_, kToken) <- register(e, kate, "kk1", key(82), List(netId))
+      (_, tok) <-
+        call(e, Method.POST, "/api/tokens", Some(ApiTokenReq("t", TokenScope.Read, None).asJson), cookie = Some(kate))
+      apiToken = tok.hcursor.get[String]("token").toOption.get
+      kateId <- e.users.resolve("kate@example.com").map(_.get.id)
+      // 管理者でなければ使えない
+      (s0, _) <- call(e, Method.GET, "/api/admin/users", cookie = Some(judy))
+      _ = assertEquals(s0, Status.Forbidden)
+      (s1, list) <- call(e, Method.GET, "/api/admin/users", cookie = Some(root))
+      _ = assertEquals(s1, Status.Ok)
+      _ = assert(list.as[List[AdminUserDto]].toOption.get.exists(u => u.id == kateId && u.devices == 1))
+      _ <- (Ws.open(ws(e, "/api/control"), jToken), Ws.open(ws(e, "/api/control"), kToken)).tupled.use { (j, k) =>
+        for {
+          _ <- j.send(s"""{"type":"hello","nodeKey":"${key(81)}"}""") *> j.textWhere(isNetmap)
+          _ <- k.send(s"""{"type":"hello","nodeKey":"${key(82)}"}""") *> k.textWhere(isNetmap)
+          (s2, _) <- call(e, Method.POST, s"/api/admin/users/$kateId/disable", cookie = Some(root))
+          _ = assertEquals(s2, Status.NoContent)
+          closed <- k.textWhere(_.contains("STITI-3005"))
+          _ = assert(closed.isDefined, "無効にした人の端末の接続が切れません")
+          gone <- j.textWhere(t => isNetmap(t) && !peers(t).contains("kk1"))
+          _ = assert(gone.isDefined, "相手の Netmap から消えません")
+        } yield ()
+      }
+      (s3, _) <- call(e, Method.GET, "/api/networks", bearer = Some(apiToken))
+      (s4, _) <- call(e, Method.GET, "/api/networks", cookie = Some(kate))
+      _ = assertEquals((s3, s4), (Status.Unauthorized, Status.Unauthorized))
+      // 無効の間は、端末のトークンでつなげない
+      denied <- Ws.open(ws(e, "/api/control"), kToken).use(_ => IO.unit).attempt
+      _ = assert(denied.isLeft)
+      // ネットワークの管理者は、無効にされた人の端末も外せる
+      kDev <- sql"select id from device where user_id = $kateId".query[UUID].unique.transact(e.xa)
+      (s5, _) <- call(e, Method.DELETE, s"/api/networks/$netId/devices/$kDev", cookie = Some(judy))
+      _ = assertEquals(s5, Status.NoContent)
+      // 自分は無効にできない. 戻すとまた使える
+      rootId <- e.users.resolve("root@example.com").map(_.get.id)
+      (s6, _) <- call(e, Method.POST, s"/api/admin/users/$rootId/disable", cookie = Some(root))
+      (s7, _) <- call(e, Method.POST, s"/api/admin/users/$kateId/enable", cookie = Some(root))
+      _ = assertEquals((s6, s7), (Status.Conflict, Status.NoContent))
+      _ <- Ws.open(ws(e, "/api/control"), kToken).use { c =>
+        c.send(s"""{"type":"hello","nodeKey":"${key(82)}"}""") *> c.textWhere(isNetmap).map(n => assert(n.isDefined))
+      }
+      _ = assert(jId.toString.nonEmpty)
+    } yield ()
+  }
+
+  test("ログインの期限: 最後のログインから reauthDays を過ぎた人の端末のトークン・API トークンは使えない") {
+    val e = fixture()
+    val devices30 = new DeviceStore(e.xa, reauthDays = 30)
+    val users30 = new UserStore(e.xa, reauthDays = 30)
+    for {
+      lena <- login(e, "lena")
+      (id, token) <- register(e, lena, "l1", key(91), Nil)
+      (_, tok) <-
+        call(e, Method.POST, "/api/tokens", Some(ApiTokenReq("t", TokenScope.Read, None).asJson), cookie = Some(lena))
+      apiHash = sbirds.auth.Crypto.sha256(tok.hcursor.get[String]("token").toOption.get)
+      now <- IO.realTimeInstant
+      before <- (devices30.byToken(sbirds.auth.Crypto.sha256(token)), users30.findToken(apiHash, now)).tupled
+      _ = assert(before._1.isDefined && before._2.isDefined)
+      _ <-
+        sql"update app_user set last_login_at = now() - interval '31 days' where sub = 'dev:lena'".update.run.transact(
+          e.xa
+        )
+      after <-
+        (devices30.byToken(sbirds.auth.Crypto.sha256(token)), users30.findToken(apiHash, now), devices30.row(id)).tupled
+      _ = assertEquals(after, (None, None, None))
+      // 期限を設けないときは使える
+      unlimited <- new DeviceStore(e.xa).byToken(sbirds.auth.Crypto.sha256(token))
+      _ = assert(unlimited.isDefined)
+    } yield ()
+  }
+
+  test("アイコン: 本人と同じネットワークのメンバーだけが見られる") {
+    val e = fixture()
+    val png = Array[Byte](0x89.toByte, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0)
+    for {
+      mia <- login(e, "mia")
+      _ <- login(e, "nora")
+      miaId <- e.users.resolve("mia@example.com").map(_.get.id)
+      noraId <- e.users.resolve("nora@example.com").map(_.get.id)
+      _ <- e.users.saveAvatar(miaId, "image/png", png)
+      mine <- e.users.avatar(miaId, miaId)
+      stranger <- e.users.avatar(miaId, noraId)
+      _ = assertEquals((mine.isDefined, stranger.isDefined), (true, false))
+      (_, net) <-
+        call(e, Method.POST, "/api/networks", Some(NetworkReq("アイコン", Some("10.60.0.0/24")).asJson), cookie = Some(mia))
+      netId = net.hcursor.get[UUID]("id").toOption.get
+      _ <- call(
+        e,
+        Method.POST,
+        s"/api/networks/$netId/members",
+        Some(MemberReq("nora@example.com").asJson),
+        cookie = Some(mia)
+      )
+      member <- e.users.avatar(miaId, noraId)
+      _ = assert(member.isDefined)
     } yield ()
   }
 

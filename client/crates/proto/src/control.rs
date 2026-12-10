@@ -186,8 +186,8 @@ mod tests {
     fn client_messages() {
         let h = ClientMessage::Hello { version: "0.1.0".into(), node_key: "k".into() };
         assert_eq!(serde_json::to_string(&h).unwrap(), r#"{"type":"hello","version":"0.1.0","nodeKey":"k"}"#);
-        let e = ClientMessage::Endpoints { endpoints: vec!["203.0.113.5:41641".into()] };
-        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"type":"endpoints","endpoints":["203.0.113.5:41641"]}"#);
+        let e = ClientMessage::Endpoints { endpoints: vec!["203.0.113.5:51820".into()] };
+        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"type":"endpoints","endpoints":["203.0.113.5:51820"]}"#);
         assert_eq!(serde_json::to_string(&ClientMessage::Ping).unwrap(), r#"{"type":"ping"}"#);
     }
 
@@ -201,7 +201,7 @@ mod tests {
               "peers": [
                 { "deviceId": "d2", "name": "server-1", "user": "佐藤", "os": "linux",
                   "nodeKey": "a2V5", "address": "100.80.1.3",
-                  "endpoints": ["198.51.100.7:41641"], "online": true, "lastSeen": "2026-12-01T10:00:00Z" } ] } ] }"#;
+                  "endpoints": ["198.51.100.7:51820"], "online": true, "lastSeen": "2026-12-01T10:00:00Z" } ] } ] }"#;
         let ServerMessage::Netmap(n) = serde_json::from_str(j).unwrap() else { panic!("netmap ではない") };
         assert_eq!(n.me.user, "山田");
         assert_eq!(n.relay.as_ref().unwrap().stun, vec!["vpn.example.com:3478"]);

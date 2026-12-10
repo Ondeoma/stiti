@@ -23,8 +23,8 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-/// WireGuard の UDP のポート（使われていれば空いているものを使う）
-const WG_PORT: u16 = 41641;
+/// WireGuard の UDP のポート（WireGuard の慣例の 51820. 使われていれば空いているものを使う）
+const WG_PORT: u16 = 51820;
 /// 決まったポートが空くのを待つ時間（つなぎ直しで、前のソケットが閉じるのを待つ）
 const BIND_WAIT: Duration = Duration::from_secs(3);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
@@ -781,7 +781,7 @@ mod tests {
             device_id: "d".into(),
             node_key: k.clone(),
             address: addr.into(),
-            endpoints: vec!["198.51.100.7:41641".into(), "127.0.0.1:41641".into()],
+            endpoints: vec!["198.51.100.7:51820".into(), "127.0.0.1:51820".into()],
             ..Default::default()
         };
         let own = Ipv4Addr::new(100, 80, 1, 2);
@@ -796,7 +796,7 @@ mod tests {
         let got = peer_configs(&peers, cidr, own, &[cidr]);
         assert_eq!(got.len(), 1, "CIDR の外・ブロードキャスト・自分と同じ・重なるものは除く");
         assert_eq!(got[0].address, Ipv4Addr::new(100, 80, 1, 3));
-        assert_eq!(got[0].endpoints, vec!["198.51.100.7:41641".parse().unwrap()], "ループバックは除く");
+        assert_eq!(got[0].endpoints, vec!["198.51.100.7:51820".parse().unwrap()], "ループバックは除く");
     }
 
     #[test]

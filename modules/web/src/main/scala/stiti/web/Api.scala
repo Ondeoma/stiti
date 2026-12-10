@@ -55,4 +55,10 @@ object Api extends sbirds.web.ApiBase {
   def deviceAuth(code: String): Future[DeviceAuthDto] =
     post[DeviceAuthDto]("/api/device/auth", Json.obj("userCode" -> code.asJson))
   def approveDevice(r: ApproveReq): Future[Json] = post[Json]("/api/device/approve", r.asJson)
+
+  // ---------------------------------------------------------------- サーバー全体の管理
+
+  def adminUsers(): Future[List[AdminUserDto]] = get[List[AdminUserDto]]("/api/admin/users")
+  def setUserDisabled(id: UUID, disabled: Boolean): Future[Unit] =
+    postUnit(s"/api/admin/users/$id/${if (disabled) "disable" else "enable"}", Json.obj())
 }

@@ -126,11 +126,11 @@ final class NetworkRoutes(networks: NetworkStore,
       )
     )
 
-  /** 端末を外す. 管理者はどの端末も、メンバーは自分の端末だけ. */
+  /** 端末を外す. 管理者はどの端末も（持ち主が無効にされていても）、メンバーは自分の端末だけ. */
   private def deleteDevice(req: Request[IO], id: UUID, did: UUID): IO[Response[IO]] =
     member(req, id)((u, role) =>
-      devices.row(did).flatMap {
-        case Some(d) if role == NetRole.Owner || d.userId == u.id =>
+      devices.ownerOf(did).flatMap {
+        case Some(owner) if role == NetRole.Owner || owner == u.id =>
           published(bus)(networks.leave(id, did))
         case _ => err(ErrorCode.DeviceNotFound)
       }

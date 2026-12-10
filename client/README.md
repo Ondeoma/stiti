@@ -198,7 +198,7 @@ cargo run -p stiti-app --no-default-features
    つながらず届いたか分からないときは pending を残す
 3. 送れたら `privateKey` と入れ替えて保存する
 4. WireGuard は同じ UDP のソケット（ポート）・TUN のまま鍵だけを替え、コントロール・中継を新しい鍵でつなぎ直す
-   （ポートは変わらない. down・up などでサーバーの動きを作り直すときは、同じデーモンの中でそのサーバーが前に 41641 を使っていたなら、
+   （ポートは変わらない. down・up などでサーバーの動きを作り直すときは、同じデーモンの中でそのサーバーが前に 51820 を使っていたなら、
    空くのを 3 秒まで待つ. デーモン自体を立ち上げ直したときは待たない）
 
 自動の取り替えは、`stiti auto-rotate <日数>`（`{"cmd":"autoRotate","days":90}`. `null`・`off` で切る）で選べます（既定は切）。
@@ -209,7 +209,7 @@ pending が残っているときは、起動したときにもう一度送りま
 
 ## 動き（design.md の補足）
 
-- **サーバーごと**に、ノード鍵・トークン・コントロールの接続・WireGuard の UDP のソケット（41641、使われていれば空いているポート）・中継の接続を 1 つずつ持ちます。
+- **サーバーごと**に、ノード鍵・トークン・コントロールの接続・WireGuard の UDP のソケット（51820、使われていれば空いているポート）・中継の接続を 1 つずつ持ちます。
   エンドポイントは端末ごと（`endpoints` は 1 つの一覧）なので、UDP のソケットもネットワークごとではなくサーバーごとにしています。
 - **ネットワークごと**に TUN を 1 つ作ります（仮想 IP を付け、CIDR を経路にする. MTU 1280. WireGuard のパケットが中継の 1 フレーム 2048 バイトに収まる）。
   同じ相手が複数のネットワークにいるときは、WireGuard のセッションは 1 つで、復号した IP パケットの送り元（相手の仮想 IP）でネットワークを決めます。
@@ -246,13 +246,13 @@ pending が残っているときは、起動したときにもう一度送りま
 ```json
 { "ok": true, "status": { "up": true, "version": "0.1.0", "servers": [
   { "url": "https://vpn.example.com", "name": "会社", "state": "connected", "deviceId": "...", "deviceName": "laptop", "user": "山田",
-    "endpoints": ["203.0.113.5:41641"],
+    "endpoints": ["203.0.113.5:51820"],
     "networks": [ { "id": "...", "name": "開発", "cidr": "100.80.1.0/24", "address": "100.80.1.2", "enabled": true, "active": true,
                     "interface": "utun5",
                     "peers": [ { "deviceId": "...", "name": "server-1", "user": "佐藤", "os": "linux", "address": "100.80.1.3",
-                                 "online": true, "route": "direct", "endpoint": "198.51.100.7:41641",
+                                 "online": true, "route": "direct", "endpoint": "198.51.100.7:51820",
                                  "handshakeSecs": 12, "txBytes": 1234, "rxBytes": 5678 } ] } ] } ] } }
-{ "ok": true, "verifyUrl": "https://vpn.example.com/device?code=ABCD-EFGH", "userCode": "ABCD-EFGH" }   ← login
+{ "ok": true, "verifyUrl": "https://vpn.example.com/device", "userCode": "ABCD-EFGH" }   ← login
 { "ok": true, "verifyUrl": "...", "userCode": "...", "verifyUrlWarning": "承認の URL（...）が、登録するサーバー（...）と違います..." }   ← login（違うオリジン）
 { "ok": false, "error": "登録していないサーバーです: ..." }
 ```

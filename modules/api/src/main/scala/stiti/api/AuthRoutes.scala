@@ -126,7 +126,7 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     Ok(ClientConfigDto(cfg.devLogin && oidc.isEmpty, oidc.isDefined, cfg.version))
 
   private def getMe(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u => sessions.appNames(req).flatMap(n => Ok(u.me.copy(appNames = n))))
+    authed(req)(u => sessions.appNames(req).flatMap(n => Ok(u.me.copy(appNames = n, admin = cfg.admins(u.sub)))))
 
   private def patchMe(req: Request[IO]): IO[Response[IO]] =
     authed(req)(u =>
@@ -154,8 +154,8 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     authed(req)(u => users.deleteAvatar(u.id) *> me(u))
 
   private def getUserAvatar(req: Request[IO], id: UUID): IO[Response[IO]] =
-    authed(req) { _ =>
-      users.avatar(id).flatMap {
+    authed(req) { u =>
+      users.avatar(id, u.id).flatMap {
         case None => err(ErrorCode.AvatarNotFound)
         case Some((ct, data)) =>
           // JSON の変換が優先されないよう、バイト列のまま返す
@@ -201,7 +201,8 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     IO.pure(HttpParts.redirect(to, cookie, noStore = true, lenient = true))
 
   /** 変更した後の自分の情報. */
-  private def me(u: User): IO[Response[IO]] = users.find(u.id).flatMap(x => Ok(x.getOrElse(u).me))
+  private def me(u: User): IO[Response[IO]] =
+    users.find(u.id).flatMap(x => Ok(x.getOrElse(u).me.copy(admin = cfg.admins(u.sub))))
 
   /** セッションを発行する. */
   private def loggedIn(u: User, idToken: Option[String]): IO[ResponseCookie] =

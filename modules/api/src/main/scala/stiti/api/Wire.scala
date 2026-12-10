@@ -11,7 +11,9 @@ object Wire {
   val MaxMessage: Int = 64 * 1024
 
   enum In {
-    case Hello(version: String, nodeKey: String)
+
+    /** 端末が送る version は読まない（いまは版で動きを変えないため）. */
+    case Hello(nodeKey: String)
     case Endpoints(endpoints: List[String])
     case Ping
     case Invalid(reason: String)
@@ -22,10 +24,7 @@ object Wire {
       val c = j.hcursor
       c.get[String]("type").map {
         case "hello" =>
-          (c.get[String]("nodeKey"), c.getOrElse[String]("version")("")) match {
-            case (Right(k), Right(v)) => In.Hello(v.take(40), k)
-            case _ => In.Invalid("hello に nodeKey がありません")
-          }
+          c.get[String]("nodeKey").fold(_ => In.Invalid("hello に nodeKey がありません"), In.Hello(_))
         case "endpoints" =>
           c.get[List[String]]("endpoints").fold(_ => In.Invalid("endpoints が正しくありません"), In.Endpoints(_))
         case "ping" => In.Ping

@@ -7,7 +7,8 @@ import scala.concurrent.Future
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.util.{Failure, Success}
 
-// 端末の承認（/device?code=XXXX-XXXX）. 端末のアプリに出たコードと同じかを確かめ、名前と入れるネットワークを選んで承認する
+// 端末の承認（/device）. 端末のアプリに出ているコードを自分で打ち、端末の情報と入れるネットワークを確かめて承認する.
+// コードは URL から受け取らず、ネットワークもはじめから選ばない（他人の申し込みの URL を踏まされても、ボタン 1 つで承認させない）
 case class State(code: RV[String] = RV(""),
                  auth: RV[Option[DeviceAuthDto]] = RV(None),
                  name: RV[String] = RV(""),
@@ -16,26 +17,23 @@ case class State(code: RV[String] = RV(""),
                  newNet: RV[String] = RV(""),
                  error: RV[String] = RV(""),
                  done: RV[Boolean] = RV(false),
+                 // 申し込んだ IP が自分と違うとき、自分で申し込んだ端末だと確かめたか
+                 mine: RV[Boolean] = RV(false),
                  now: RV[Double] = RV(scala.scalajs.js.Date.now()))
 
-def initState() = State(code = RV(Router.query.v.getOrElse("code", "")))
+def initState() = State()
 
 def lookup(s: State): Unit = {
   s.error := ""
   Api.deviceAuth(s.code.v.trim).onComplete {
-    case Success(a) => s.auth := Some(a); s.name := a.name
+    case Success(a) => s.auth := Some(a); s.name := a.name; s.mine := false
     case Failure(x) => s.auth := None; s.error := x.getMessage
   }
 }
 
 def mounted(s: State): Unit = {
   pageTitle("端末の承認")
-  // 自分の端末がいちばん多く入っているネットワークを、はじめから選んでおく（入れ忘れを防ぐ）
-  Toasts.report(Api.networks()) { ns =>
-    s.nets := ns
-    ns.sortBy(n => -n.myDevices).headOption.foreach(n => s.chosen := Set(n.id))
-  }
-  if (s.code.v.nonEmpty) lookup(s)
+  Toasts.report(Api.networks())(s.nets := _)
   // 残り時間の表示を 1 秒ごとに進める
   useInterval(1000)(s.now := scala.scalajs.js.Date.now())
 }
@@ -58,9 +56,13 @@ def approve(s: State, a: DeviceAuthDto): Unit = {
       if (names.nonEmpty) Toasts.show(s"次のネットワークには入れませんでした: ${names.mkString("、")}", error = true)
     case Failure(x) => s.error := x.getMessage
   }
-  val none = s.chosen.v.isEmpty && s.newNet.v.trim.isEmpty
-  if (none) Dialog.confirm("どのネットワークも選んでいません。このまま承認すると、端末はどこにもつながりません（あとから「端末」の画面で入れられます）。承認しますか？", "ネットワークに入れずに承認", danger = false)(go())
-  else go()
+  // 何を・どこへ入れるかを、承認の前にもう一度見せる（入れたネットワークの全端末に、この端末から届くようになる）
+  val chosen = s.nets.v.filter(n => s.chosen.v.contains(n.id)).map(n => s"「${n.name}」")
+  val where =
+    if (chosen.nonEmpty) s"ネットワーク ${chosen.mkString("、")} に入れます。入れたネットワークのすべての端末に、この端末から届くようになります。"
+    else if (s.newNet.v.trim.nonEmpty) s"ネットワーク「${s.newNet.v.trim}」を作って入れます。"
+    else "どのネットワークにも入れません（あとから「端末」の画面で入れられます）。"
+  Dialog.confirm(s"端末「${s.name.v.trim}」（${Fmt.os(a.os)}・公開鍵の指紋 ${Fmt.fingerprint(a.nodeKey)}）を、あなたの端末として登録し、$where 承認しますか？", "承認する", danger = chosen.nonEmpty)(go())
 }
 
 def auths(s: State) = computed(if (s.done.v) Nil else s.auth.v.toList)
@@ -68,6 +70,8 @@ def pending(s: State) = computed(s.auth.v.isEmpty && !s.done.v)
 def left(s: State, a: DeviceAuthDto) = s.now.mapC(_ => Fmt.remaining(a.expiresAt))
 def expired(s: State, a: DeviceAuthDto) = left(s, a).mapC(_.isEmpty)
 def noNets(s: State) = s.nets.mapC(_.isEmpty)
+/** 申し込んだ IP が自分と違うのに、自分の端末だと確かめていなければ承認させない. */
+def blocked(s: State, a: DeviceAuthDto) = s.mine.mapC(m => !a.sameNetwork && !m)
 </script>
 
 <template>
@@ -93,7 +97,12 @@ def noNets(s: State) = s.nets.mapC(_.isEmpty)
         <dt>公開鍵の指紋</dt><dd class="mono" :title="a.nodeKey">{{ Fmt.fingerprint(a.nodeKey) }}</dd>
         <dt>期限</dt><dd>{{ left(s, a).mapC(_.getOrElse("切れました")) }}</dd>
       </dl>
-      <p class="small muted">申し込んだ IP が、端末のある場所（自宅・会社など）と大きく違うときは、承認しないでください。</p>
+      <div v-if="!a.sameNetwork" class="warn">
+        <p><b>注意: この申し込みは、いまあなたが使っているネットワークとは別の場所（{{ a.clientIp.getOrElse("IP 不明") }}）から来ています。</b>
+          だれかから送られたリンクやコードで開いたのなら、承認しないでください。承認すると、その人の端末があなたの端末としてネットワークに入ります。</p>
+        <label class="row choice"><input type="checkbox" :checked="s.mine" @change="s.mine := !s.mine.v"> 自分で申し込んだ端末で、端末のアプリに出ているコードと同じことを確かめました</label>
+      </div>
+      <p v-if="a.sameNetwork" class="small muted">申し込んだ IP が、端末のある場所（自宅・会社など）と大きく違うときは、承認しないでください。</p>
       <p v-if="expired(s, a)" class="error">期限が切れました。端末のアプリで、もう一度ログインしてください。</p>
       <form v-if="!expired(s, a).v" @submit.prevent="approve(s, a)">
         <label class="field"><span>端末の名前</span><input type="text" v-model="s.name" maxlength="63" required></label>
@@ -103,7 +112,7 @@ def noNets(s: State) = s.nets.mapC(_.isEmpty)
             <input type="text" v-model="s.newNet" maxlength="100" placeholder="例: 自宅"></label>
         </div>
         <p v-if="s.error.mapC(_.nonEmpty)" class="error">{{ s.error }}</p>
-        <button type="submit" class="primary">承認する</button>
+        <button type="submit" class="primary" :disabled="blocked(s, a)">承認する</button>
       </form>
     </section>
   </div>
@@ -116,4 +125,5 @@ def noNets(s: State) = s.nets.mapC(_.isEmpty)
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 .choice { align-items: center; gap: .4rem; }
+.warn { border: 1px solid var(--danger, #c33); border-radius: 8px; padding: .5rem .7rem; margin: .6rem 0; }
 </style>

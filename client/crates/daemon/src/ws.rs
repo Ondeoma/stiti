@@ -25,9 +25,10 @@ pub async fn connect(url: &str, token: &str) -> Result<Ws> {
     match tokio::time::timeout(Duration::from_secs(20), fut).await {
         Err(_) => Err(anyhow!("時間内につながりません")),
         Ok(Ok((ws, _))) => Ok(ws),
-        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 401 => {
-            Err(anyhow!("端末のトークンが無効です（ログインし直してください）"))
-        }
+        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 401 => Err(anyhow!(
+            "端末のトークンが無効です（端末が消されたか、持ち主が無効にされたか、持ち主がしばらくサーバーにログインしていません. \
+                 ブラウザでサーバーにログインし直すか、端末でログインし直してください）"
+        )),
         Ok(Err(e)) => Err(e.into()),
     }
 }

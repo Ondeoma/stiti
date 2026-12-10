@@ -1,6 +1,6 @@
 package stiti.core
 
-import java.net.Inet6Address
+import java.net.{Inet6Address, InetAddress}
 import java.util.Base64
 
 /** IPv4 のアドレス（32 ビットの値で持つ）. */
@@ -90,11 +90,19 @@ object NodeKey {
   def normalize(s: String): Either[String, String] = parse(s).map(encode)
 }
 
-/** 端末が知らせる UDP のエンドポイント（ip:port. IPv6 は [addr]:port）. */
+/**
+ * 端末が知らせる UDP のエンドポイント（ip:port. IPv6 は [addr]:port）.
+ * 決まり（docs/design.md の「エンドポイントの決まり」. 端末側の stiti_proto::cidr::is_routable と同じ例で確かめる）:
+ * ループバック・未指定・マルチキャスト・ブロードキャスト・リンクローカルのアドレスと、ポート 0 は使わない.
+ */
 object Endpoint {
   val Max = 16
 
-  def valid(s: String): Boolean = {
+  /** つないできた IP と違うグローバルなアドレスを、いくつまで受け付けるか（他人のアドレスを宛先にさせ放題にしない）. */
+  val MaxForeignGlobal = 2
+
+  /** アドレスとポートに分ける（名前は引かない. リテラルとしてだけ読む）. */
+  def parse(s: String): Option[(InetAddress, Int)] = {
     val (host, port) =
       if s.startsWith("[") then
         s.indexOf("]:") match {
@@ -107,14 +115,49 @@ object Endpoint {
           case i => (s.substring(0, i), s.substring(i + 1))
         }
     val portOk = port.nonEmpty && port.length <= 5 && port.forall(_.isDigit) && (1 to 65535).contains(port.toInt)
-    // 名前は引かない（リテラルとしてだけ読む）
-    val hostOk =
-      if s.startsWith("[") then
-        host.nonEmpty && host.length <= 45 && scala.util.Try(Inet6Address.ofLiteral(host)).isSuccess
-      else Ip4.parse(host).isDefined
-    portOk && hostOk
+    val addr = if s.startsWith("[") then v6(host) else v4(host)
+    addr.filter(_ => portOk).map(_ -> port.toInt)
   }
 
-  /** 正しい形のものだけを、重ならないように Max 個まで（確かめる前に件数を絞り、大量に送られても重くしない）. */
-  def clean(xs: List[String]): List[String] = xs.take(Max * 2).map(_.trim).filter(valid).distinct.take(Max)
+  private def v4(s: String): Option[InetAddress] =
+    Ip4.parse(s).map(ip => InetAddress.getByAddress(Array(24, 16, 8, 0).map(sh => ((ip.value >> sh) & 0xff).toByte)))
+
+  private def v6(s: String): Option[InetAddress] =
+    Option.when(s.nonEmpty && s.length <= 45)(s).flatMap(h => scala.util.Try(Inet6Address.ofLiteral(h)).toOption)
+
+  /** IP のリテラル（IPv4 か IPv6. 名前は引かない）. */
+  def literal(s: String): Option[InetAddress] = v4(s).orElse(v6(s))
+
+  /** 送り先にしてよいアドレスか. */
+  def usable(a: InetAddress): Boolean =
+    !(a.isLoopbackAddress || a.isAnyLocalAddress || a.isMulticastAddress || a.isLinkLocalAddress ||
+      a.getAddress.sameElements(Array.fill[Byte](4)(-1)))
+
+  /** LAN・CGNAT・ULA の中のアドレスか（そうでなければグローバル）. */
+  def isPrivate(a: InetAddress): Boolean = {
+    val b = a.getAddress.map(_ & 0xff)
+    if b.length == 4 then
+      b(0) == 10 ||
+      (b(0) == 172 && (b(1) & 0xf0) == 16) ||
+      (b(0) == 192 && b(1) == 168) ||
+      (b(0) == 100 && (b(1) & 0xc0) == 64)
+    else (b(0) & 0xfe) == 0xfc
+  }
+
+  def valid(s: String): Boolean = parse(s).exists((a, _) => usable(a))
+
+  /**
+   * 正しい形で使えるものだけを、重ならないように Max 個まで（確かめる前に件数を絞り、大量に送られても重くしない）.
+   * observed（コントロールにつないできた IP）が分かれば、それと違うグローバルなアドレスは MaxForeignGlobal 個までにする.
+   */
+  def clean(xs: List[String], observed: Option[String] = None): List[String] = {
+    val seen = observed.flatMap(literal)
+    val ok =
+      xs.take(Max * 2).map(_.trim).distinct.flatMap(e => parse(e).filter((a, _) => usable(a)).map(p => e -> p._1))
+    val foreign = (a: InetAddress) => observed.isDefined && !isPrivate(a) && !seen.contains(a)
+    val (_, kept) = ok.foldLeft((0, List.empty[String])) { case ((n, acc), (e, a)) =>
+      if foreign(a) then (if n < MaxForeignGlobal then (n + 1, e :: acc) else (n, acc)) else (n, e :: acc)
+    }
+    kept.reverse.take(Max)
+  }
 }

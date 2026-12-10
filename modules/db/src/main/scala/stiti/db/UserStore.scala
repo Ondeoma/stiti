@@ -35,10 +35,21 @@ object UserCols {
 
   /** UserBrief の列（id, name, email, アイコン）. */
   def brief(a: String): Fragment = Fragment.const(s"$a.id, $a.name, $a.email,") ++ avatar(a)
+
+  /**
+   * 使える状態の利用者か: 無効にされておらず、reauthDays が正なら、最後にログインしてからその日数以内.
+   * IdP（sruru）で外された人はログインできないので、端末のトークン・API トークンもこの日数で使えなくなる.
+   */
+  def active(a: String, reauthDays: Int): Fragment =
+    if reauthDays <= 0 then Fragment.const(s"(not $a.disabled)")
+    else Fragment.const(s"(not $a.disabled and $a.last_login_at > now() - make_interval(days => $reauthDays))")
 }
 
-/** ユーザー・セッション・ログイン途中の状態・API トークン. */
-final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
+/**
+ * ユーザー・セッション・ログイン途中の状態・API トークン.
+ * reauthDays は、最後にログインしてから API トークンを使える日数（0 なら無期限. UserCols.active）.
+ */
+final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends TxStore(xa) {
 
   private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
     fr", timezone, disabled, avatar_version is not null"
@@ -99,8 +110,12 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def deleteAvatar(id: UUID): IO[Unit] = tx(sql"delete from user_avatar where user_id = $id".update.run *>
     sql"update app_user set avatar_version = null where id = $id".update.run.void)
 
-  def avatar(id: UUID): IO[Option[(String, Array[Byte])]] =
-    tx(sql"select content_type, data from user_avatar where user_id = $id".query[(String, Array[Byte])].option)
+  /** 保存したアイコン. 見られるのは本人と、同じネットワークのメンバーだけ（ID を知っているだけの人には見せない）. */
+  def avatar(id: UUID, viewer: UUID): IO[Option[(String, Array[Byte])]] = tx(
+    sql"""select content_type, data from user_avatar where user_id = $id and ($id = $viewer or exists(
+            select 1 from network_member a join network_member b on b.network_id = a.network_id
+            where a.user_id = $viewer and b.user_id = $id))""".query[(String, Array[Byte])].option
+  )
 
   // ---------------------------------------------------------------- セッション
 
@@ -172,8 +187,34 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
         case None => none[(User, UUID, String)].pure[ConnectionIO]
         case Some((id, uid, scope)) =>
           sql"update api_token set last_used_at = $now where id = $id and (last_used_at is null or last_used_at < $now - interval '1 minute')".update.run *>
-            findC(uid).map(_.filterNot(_.disabled).map(u => (u, id, scope)))
+            (fr"select" ++ cols ++ fr"from app_user where id = $uid and" ++ UserCols.active("app_user", reauthDays))
+              .query[User].option.map(_.map(u => (u, id, scope)))
       }
+  )
+
+  // ---------------------------------------------------------------- サーバー全体の管理
+
+  /** 利用者の一覧（サーバー全体の管理者の画面）. */
+  def listForAdmin: IO[List[AdminUserDto]] = tx(
+    sql"""select a.id, a.name, a.email, a.disabled, a.last_login_at,
+                 (select count(*) from device d where d.user_id = a.id)::int
+          from app_user a order by a.disabled, a.name, a.created_at"""
+      .query[(UUID, String, Option[String], Boolean, Option[Instant], Int)].to[List]
+      .map(_.map(r => AdminUserDto(r._1, r._2, r._3, r._4, r._5.map(_.toString), r._6)))
+  )
+
+  /**
+   * 利用者を無効にする・戻す. 無効にするときは、セッションを消し、API トークンを失効させる（端末は残すが、
+   * 持ち主が無効の間は使えない）. 見つからなければ false.
+   */
+  def setDisabled(id: UUID, disabled: Boolean): IO[Boolean] = tx(
+    sql"update app_user set disabled = $disabled where id = $id".update.run.flatMap(n =>
+      if n == 0 then false.pure[ConnectionIO]
+      else if !disabled then true.pure[ConnectionIO]
+      else
+        sql"delete from session where user_id = $id".update.run *>
+          sql"update api_token set revoked_at = now() where user_id = $id and revoked_at is null".update.run.as(true)
+    )
   )
 
   // ---------------------------------------------------------------- ログイン途中の状態（OIDC）

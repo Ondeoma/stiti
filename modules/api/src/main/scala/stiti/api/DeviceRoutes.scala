@@ -7,6 +7,7 @@ import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import sbirds.auth.Crypto
+import sbirds.http.RateLimit
 import stiti.auth.DeviceTokens
 import stiti.core.{DeviceCode, ErrorCode, NodeKey}
 import stiti.db.*
@@ -46,50 +47,57 @@ final class DeviceRoutes(devices: DeviceStore,
   private val ExpiresIn = 600
   private val Interval = 2
 
-  /** 1 つの IP から、承認を待っていてよい申し込みの数. */
+  /** 1 つの IP（IPv6 は /64）から、承認を待っていてよい申し込みの数（超えたら古いものから消す）. */
   private val MaxPendingPerIp = 10
 
   /** 承認で一度に入れるネットワークの数の上限（1 つずつ行をロックして調べるので、大量に送らせない）. */
   private val MaxApproveNetworks = 100
 
   private def postStart(req: Request[IO]): IO[Response[IO]] =
-    body[Json](req) { j =>
-      val c = j.hcursor
-      val os = c.get[String]("os").getOrElse("").filter(ch => ch.isLetterOrDigit || ch == '-' || ch == '_').take(20)
+    body[DeviceStartReq](req) { r =>
+      val os = r.os.filter(ch => ch.isLetterOrDigit || ch == '-' || ch == '_').take(20)
       (
-        DeviceName.check(c.get[String]("name").getOrElse("")).left.map(_ => ErrorCode.DeviceNameInvalid),
-        NodeKey.normalize(c.get[String]("nodeKey").getOrElse("")).left.map(_ => ErrorCode.DeviceAuthInvalid)
+        DeviceName.check(r.name).left.map(_ => ErrorCode.DeviceNameInvalid),
+        NodeKey.normalize(r.nodeKey).left.map(_ => ErrorCode.DeviceAuthInvalid)
       ).tupled match {
         case Left(e) => err(e)
         case Right((name, key)) =>
           val deviceCode = Crypto.randomToken(32)
-          val ip = sbirds.http.RateLimit.clientIp(req, cfg.rateLimit.trustedProxies)
+          val ip = clientIp(req)
           val expires = Instant.now().plusSeconds(ExpiresIn)
           // userCode が既存のものと重なったら作り直す（32^8 なので、まず重ならない）
           def attempt(n: Int): IO[String] = {
             val userCode = DeviceCode.userCode(rnd)
-            devices.startAuth(Crypto.sha256(deviceCode), userCode, name, os, key, ip, expires).as(userCode)
+            devices.startAuth(
+              Crypto.sha256(deviceCode),
+              userCode,
+              name,
+              os,
+              key,
+              ip,
+              ip.map(RateLimit.keyOf),
+              expires,
+              MaxPendingPerIp
+            ).as(userCode)
               .recoverWith { case e: java.sql.SQLException if e.getSQLState == "23505" && n < 5 => attempt(n + 1) }
           }
-          ip.fold(IO.pure(0))(devices.pendingFrom).flatMap { pending =>
-            if pending >= MaxPendingPerIp then err(ErrorCode.DeviceAuthTooMany)
-            else
-              attempt(1).flatMap(userCode =>
-                Ok(Json.obj(
-                  "deviceCode" -> deviceCode.asJson,
-                  "userCode" -> userCode.asJson,
-                  "verifyUrl" -> s"${cfg.publicUrl}/device?code=$userCode".asJson,
-                  "interval" -> Interval.asJson,
-                  "expiresIn" -> ExpiresIn.asJson
-                ))
-              )
-          }
+          attempt(1).flatMap(userCode =>
+            Ok(Json.obj(
+              "deviceCode" -> deviceCode.asJson,
+              "userCode" -> userCode.asJson,
+              // 確認用のコードは URL に入れない（申し込みの URL を他人に踏ませて、コードを見比べずに承認させる手口を防ぐ）.
+              // 承認する人は、端末に出ているコードを自分で打つ
+              "verifyUrl" -> s"${cfg.publicUrl}/device".asJson,
+              "interval" -> Interval.asJson,
+              "expiresIn" -> ExpiresIn.asJson
+            ))
+          )
       }
     }
 
   private def postToken(req: Request[IO]): IO[Response[IO]] =
-    body[Json](req) { j =>
-      val code = j.hcursor.get[String]("deviceCode").getOrElse("")
+    body[DeviceTokenReq](req) { r =>
+      val code = r.deviceCode
       if code.isEmpty || code.length > 100 then err(ErrorCode.DeviceAuthInvalid)
       else {
         // トークンは承認されていたときだけ作る
@@ -113,10 +121,16 @@ final class DeviceRoutes(devices: DeviceStore,
   /** 確認用のコードで、承認を待っている申し込みを見る（コードは URL に載せず、本文で受け取る）. */
   private def postAuth(req: Request[IO]): IO[Response[IO]] =
     interactive(req)(_ =>
-      body[Json](req)(j =>
-        j.hcursor.get[String]("userCode").toOption.flatMap(DeviceCode.normalize) match {
+      body[UserCodeReq](req)(r =>
+        DeviceCode.normalize(r.userCode) match {
           case None => err(ErrorCode.DeviceAuthNotFound)
-          case Some(c) => devices.pendingAuth(c).flatMap(_.fold(err(ErrorCode.DeviceAuthNotFound))(Ok(_)))
+          case Some(c) =>
+            devices.pendingAuth(c).flatMap {
+              case None => err(ErrorCode.DeviceAuthNotFound)
+              // 申し込んだ人と承認する人が同じネットワーク（IP. IPv6 は /64）か. 違えば画面で強く注意する
+              case Some((a, key)) =>
+                Ok(a.copy(sameNetwork = key.isDefined && key == clientIp(req).map(RateLimit.keyOf)))
+            }
         }
       )
     )
@@ -141,8 +155,8 @@ final class DeviceRoutes(devices: DeviceStore,
 
   private def postRotateKey(req: Request[IO]): IO[Response[IO]] =
     device(req)(d =>
-      body[Json](req) { j =>
-        NodeKey.normalize(j.hcursor.get[String]("nodeKey").getOrElse("")) match {
+      body[NodeKeyReq](req) { r =>
+        NodeKey.normalize(r.nodeKey) match {
           case Left(e) => err(ErrorCode.DeviceAuthInvalid, e)
           case Right(k) => published(bus)(devices.rotateKey(d.id, k))
         }
@@ -174,6 +188,8 @@ final class DeviceRoutes(devices: DeviceStore,
         bus.publish(ids) *> NoContent()
       ))
     )
+
+  private def clientIp(req: Request[IO]): Option[String] = RateLimit.clientIp(req, cfg.rateLimit.trustedProxies)
 
   /** 端末のトークンで呼ばれたもの. */
   private def device(req: Request[IO])(f: DeviceRow => IO[Response[IO]]): IO[Response[IO]] =

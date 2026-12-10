@@ -27,6 +27,7 @@ final case class AppConfig(port: Int,
                            stunPort: Port,
                            stunBind: Option[Host],
                            relayRate: Long,
+                           reauthDays: Int,
                            cluster: Option[ClusterConfig] = None)
 
 object Main extends IOApp.Simple {
@@ -51,14 +52,17 @@ object Main extends IOApp.Simple {
         _ <- gauges(xa)
         http <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build.map(HttpClientTelemetry(_))
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
-        users = new UserStore(xa)
-        devices = new DeviceStore(xa)
+        users = new UserStore(xa, cfg.reauthDays)
+        devices = new DeviceStore(xa, cfg.reauthDays)
         networks = new NetworkStore(xa)
         sess = new SessionAuth(users, cfg.api)
         auth = new DeviceAuth(devices)
         _ <- Resource.eval(IO.whenA(
           oidc.isEmpty
         )(Log.println("[stiti] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください")))
+        _ <- Resource.eval(IO.whenA(cfg.api.admins.isEmpty)(
+          Log.println("[stiti] WARNING: ADMIN_SUBS が未設定です。利用をやめた人を無効にする管理者がいません")
+        ))
         // OIDC の設定の誤り（issuer の URL など）は起動時に知らせる（IdP が止まっていても起動はする）
         _ <- Resource.eval(oidc.traverse_(_.discover.attempt.flatMap {
           case Right(m) => Log.println(s"[stiti] OIDC: ${m.issuer}")
@@ -91,12 +95,13 @@ object Main extends IOApp.Simple {
           relay.connected.map(_.toLong)
         )
         // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
-        _ <- purgeLoop(users, new JobLock(xa, cfg.cluster.fold(sbirds.http.Env.nodeId)(_.nodeId))).background
-        _ <- offlineLoop(devices, bus).background
+        lock = new JobLock(xa, cfg.cluster.fold(sbirds.http.Env.nodeId)(_.nodeId))
+        _ <- purgeLoop(users, lock).background
+        _ <- offlineLoop(devices, bus, lock).background
         _ <- if cfg.roles.contains(Role.Stun) then
           StunServer.run(cfg.stunBind, cfg.stunPort).evalMap(a => Log.println(s"[stiti] STUN listening on udp $a"))
         else Resource.unit[IO]
-        web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
+        web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames, cfg.oidc.map(_.issuer))))
         coord = cfg.roles.contains(Role.Coord)
         rest =
           (if coord then
@@ -106,7 +111,8 @@ object Main extends IOApp.Simple {
                sess,
                cfg.api,
                new NetworkRoutes(networks, devices, users, bus, new IdpDirectory(http, cfg.oidc), sess).routes <+>
-                 new DeviceRoutes(devices, networks, auth, bus, sess, cfg.api).routes
+                 new DeviceRoutes(devices, networks, auth, bus, sess, cfg.api).routes <+>
+                 new AdminRoutes(users, devices, bus, sess, cfg.api).routes
              ) <+> web.getOrElse(HttpRoutes.empty[IO])
            else HttpRoutes.empty[IO]) <+> Health.routes(Database.ping(xa)) <+> RumRoutes.routes
         // WebSocket をつなぐ回数の枠（サーバーの中で 1 つだけ作る）
@@ -154,9 +160,11 @@ object Main extends IOApp.Simple {
       } yield ()).useForever
     } yield ()
 
-  /** つながっていないのに online のままの端末（ノードが落ちたときなど）を、30 秒ごとにオフラインにする. */
-  private def offlineLoop(devices: DeviceStore, bus: NetmapBus): IO[Unit] =
-    Periodic.run(30.seconds, 30.seconds, ErrorCode.OfflineSweepFailed)(devices.sweepOffline.flatMap(bus.publish)).void
+  /** つながっていないのに online のままの端末（ノードが落ちたときなど）を、30 秒ごとにオフラインにする（複数台の構成では1ノードだけが動く）. */
+  private def offlineLoop(devices: DeviceStore, bus: NetmapBus, lock: JobLock): IO[Unit] =
+    Periodic.run(30.seconds, 30.seconds, ErrorCode.OfflineSweepFailed)(
+      lock.exclusive("offline", 25.seconds)(devices.sweepOffline.flatMap(bus.publish))
+    ).void
 
   /** DB から定期的に読むメトリクス（skorimako のダッシュボード・アラート用）. */
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
@@ -177,17 +185,16 @@ object Main extends IOApp.Simple {
       IO.realTimeInstant.flatMap(users.purgeExpired).void
     )).void
 
-  // IdP が http（開発環境など）のときは、そのアイコンの画像も許す（https の画像はもとから許している）
-  private val idpImg: String = sys.env.get("OIDC_ISSUER").flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
-    .filter(u => u.getScheme == "http" && u.getAuthority != null).fold("")(u => s" http://${u.getAuthority}")
-
   /**
    * 画面の CSP. スクリプトは自分のサイトのものと、index.html に直接書いたもの（テーマの読み込み. ハッシュで許す）だけ.
    * skorimako のブラウザの観測（RUM）が設定されていれば、その rum.js の読み込みと送信も許す（rum はそのオリジン）.
    * 画像はアイコン（IdP の画像は外部の https）のため広めにする. Service Worker・manifest は自分のサイトなので default-src で足りる.
    */
-  def spaCsp(indexHtml: String, rum: Option[String] = RumRoutes.origin): String = {
+  def spaCsp(indexHtml: String, issuer: Option[String], rum: Option[String] = RumRoutes.origin): String = {
     val inline = Spa.inlineScriptHashes(indexHtml)
+    // IdP が http（開発環境など）のときは、そのアイコンの画像も許す（https の画像はもとから許している）
+    val idpImg = issuer.flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
+      .filter(u => u.getScheme == "http" && u.getAuthority != null).fold("")(u => s" http://${u.getAuthority}")
     (List(
       "default-src 'self'",
       ("script-src 'self'" :: inline ++ rum.toList).mkString(" "),
@@ -202,9 +209,11 @@ object Main extends IOApp.Simple {
   }
 
   /** ビルド済みの画面の配信（画面の CSP を付ける）. 存在しないパスは index.html（SPA）. */
-  private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =
+  private def spa(dir: String,
+                  names: Request[IO] => IO[Map[String, String]],
+                  issuer: Option[String]): IO[HttpRoutes[IO]] =
     Spa.indexHtml(dir).map { indexHtml =>
-      val csp = spaCsp(indexHtml)
+      val csp = spaCsp(indexHtml, issuer)
       Spa.routes(
         dir,
         Spa.firstSegment("api", "auth", "relay", "healthz"),

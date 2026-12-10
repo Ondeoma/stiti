@@ -1,6 +1,7 @@
 package stiti.db
 
 import sbirds.db.*
+import cats.data.EitherT
 import cats.effect.*
 import cats.syntax.all.*
 import doobie.*
@@ -23,16 +24,15 @@ final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- ネットワーク
 
+  /** ネットワークの行と数（メンバー・端末・つないでいる端末・自分の端末）. 端末の数は 1 回の集計でまとめて数える. */
   private def networkSel(userId: UUID): Fragment =
-    fr"""select n.id, n.name, n.cidr::text, m.role,
-           (select count(*) from network_member x where x.network_id = n.id)::int,
-           (select count(*) from network_device x where x.network_id = n.id)::int,
-           (select count(*) from network_device x join device d on d.id = x.device_id
-              where x.network_id = n.id and""" ++ DeviceSql.online("d") ++ fr""")::int,
-           (select count(*) from network_device x join device d on d.id = x.device_id
-              where x.network_id = n.id and d.user_id = $userId)::int,
-           n.created_at
-         from network n join network_member m on m.network_id = n.id and m.user_id = $userId"""
+    fr"""select n.id, n.name, n.cidr::text, m.role, mc.n, dc.total, dc.online, dc.mine, n.created_at
+         from network n join network_member m on m.network_id = n.id and m.user_id = $userId
+         cross join lateral (select count(*)::int as n from network_member x where x.network_id = n.id) mc
+         cross join lateral (select count(*)::int as total,
+                                    (count(*) filter (where""" ++ DeviceSql.online("d") ++ fr"""))::int as online,
+                                    (count(*) filter (where d.user_id = $userId))::int as mine
+                             from network_device x join device d on d.id = x.device_id where x.network_id = n.id) dc"""
 
   private def toDto(r: NetworkTuple): NetworkDto =
     NetworkDto(r._1, r._2, r._3, r._4, r._5, r._6, r._7, r._8, r._9.toString)
@@ -189,29 +189,41 @@ final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
    * 端末の持ち主がメンバーでなければ入れない. Netmap を配り直す端末を返す.
    */
   def joinC(id: UUID, deviceId: UUID): ConnectionIO[Either[ErrorCode, List[UUID]]] =
-    sql"select cidr::text from network where id = $id for update".query[String].option.flatMap {
-      case None => ErrorCode.NetworkNotFound.asLeft[List[UUID]].pure[ConnectionIO]
-      case Some(c) =>
+    (for {
+      c <- lockedCidr(id)
+      member <- EitherT.liftF(
         sql"""select exists(select 1 from network_member m join device d on d.user_id = m.user_id
-              where m.network_id = $id and d.id = $deviceId)""".query[Boolean].unique.flatMap {
-          case false => ErrorCode.NotNetworkMember.asLeft[List[UUID]].pure[ConnectionIO]
-          case true =>
-            sql"select exists(select 1 from network_device where network_id = $id and device_id = $deviceId)"
-              .query[Boolean].unique.flatMap {
-                case true => devicesC(id).map(_.asRight[ErrorCode])
-                case false =>
-                  sql"select host(address) from network_device where network_id = $id".query[String].to[List].flatMap {
-                    used =>
-                      Cidr.parse(c).toOption.flatMap(_.firstFree(used.flatMap(Ip4.parse).toSet)) match {
-                        case None => ErrorCode.NetworkFull.asLeft[List[UUID]].pure[ConnectionIO]
-                        case Some(ip) =>
-                          sql"insert into network_device (network_id, device_id, address) values ($id, $deviceId, ${ip.toString}::inet)"
-                            .update.run *> devicesC(id).map(_.asRight[ErrorCode])
-                      }
-                  }
-              }
-        }
-    }
+              where m.network_id = $id and d.id = $deviceId)""".query[Boolean].unique
+      )
+      _ <- EitherT.cond[ConnectionIO](member, (), ErrorCode.NotNetworkMember)
+      joined <- EitherT.liftF(
+        sql"select exists(select 1 from network_device where network_id = $id and device_id = $deviceId)"
+          .query[Boolean].unique
+      )
+      _ <- if joined then EitherT.rightT[ConnectionIO, ErrorCode](()) else assign(id, deviceId, c)
+      ds <- EitherT.liftF(devicesC(id))
+    } yield ds).value
+
+  /** ネットワークの CIDR（行をロックする. 参加・CIDR の変更・仮想 IP の変更を 1 つずつにする）. */
+  private def lockedCidr(id: UUID): EitherT[ConnectionIO, ErrorCode, String] =
+    EitherT.fromOptionF(
+      sql"select cidr::text from network where id = $id for update".query[String].option,
+      ErrorCode.NetworkNotFound
+    )
+
+  /** 空いている最小の仮想 IP を割り当てる. */
+  private def assign(id: UUID, deviceId: UUID, cidr: String): EitherT[ConnectionIO, ErrorCode, Unit] =
+    for {
+      used <- EitherT.liftF(sql"select host(address) from network_device where network_id = $id".query[String].to[List])
+      ip <- EitherT.fromOption[ConnectionIO](
+        Cidr.parse(cidr).toOption.flatMap(_.firstFree(used.flatMap(Ip4.parse).toSet)),
+        ErrorCode.NetworkFull
+      )
+      _ <- EitherT.liftF(
+        sql"insert into network_device (network_id, device_id, address) values ($id, $deviceId, ${ip.toString}::inet)"
+          .update.run
+      )
+    } yield ()
 
   def join(id: UUID, deviceId: UUID): IO[Either[ErrorCode, List[UUID]]] = tx(joinC(id, deviceId))
 
@@ -226,21 +238,20 @@ final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /** 仮想 IP を手で変える（範囲内で、割り当てられ、空いているもの）. */
   def setAddress(id: UUID, deviceId: UUID, ip: Ip4): IO[Either[ErrorCode, List[UUID]]] = tx(
-    sql"select cidr::text from network where id = $id for update".query[String].option.flatMap {
-      case None => ErrorCode.NetworkNotFound.asLeft[List[UUID]].pure[ConnectionIO]
-      case Some(c) if !Cidr.parse(c).toOption.exists(_.assignable(ip)) =>
-        ErrorCode.AddressInvalid.asLeft[List[UUID]].pure[ConnectionIO]
-      case Some(_) =>
+    (for {
+      c <- lockedCidr(id)
+      _ <- EitherT.cond[ConnectionIO](Cidr.parse(c).toOption.exists(_.assignable(ip)), (), ErrorCode.AddressInvalid)
+      other <- EitherT.liftF(
         sql"select device_id from network_device where network_id = $id and address = ${ip.toString}::inet"
-          .query[UUID].option.flatMap {
-            case Some(other) if other != deviceId => ErrorCode.AddressTaken.asLeft[List[UUID]].pure[ConnectionIO]
-            case _ =>
-              sql"update network_device set address = ${ip.toString}::inet where network_id = $id and device_id = $deviceId"
-                .update.run.flatMap(n =>
-                  if n == 0 then ErrorCode.DeviceNotInNetwork.asLeft[List[UUID]].pure[ConnectionIO]
-                  else devicesC(id).map(_.asRight[ErrorCode])
-                )
-          }
-    }
+          .query[UUID].option
+      )
+      _ <- EitherT.cond[ConnectionIO](other.forall(_ == deviceId), (), ErrorCode.AddressTaken)
+      n <- EitherT.liftF(
+        sql"update network_device set address = ${ip.toString}::inet where network_id = $id and device_id = $deviceId"
+          .update.run
+      )
+      _ <- EitherT.cond[ConnectionIO](n > 0, (), ErrorCode.DeviceNotInNetwork)
+      ds <- EitherT.liftF(devicesC(id))
+    } yield ds).value
   )
 }

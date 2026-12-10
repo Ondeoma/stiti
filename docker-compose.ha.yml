@@ -45,7 +45,7 @@ services:
   haproxy:
     image: haproxy:3.0-alpine
     volumes: ["./deploy/docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
-    ports: ["8130:8080", "8404:8404"]
+    ports: ["127.0.0.1:8130:8080", "127.0.0.1:8404:8404"]   # 手元からだけ（試験環境は開発用のログインなので LAN に開かない）
     networks: [back, lan1, lan2]
     depends_on: [app1, app2, app3]
   client1:

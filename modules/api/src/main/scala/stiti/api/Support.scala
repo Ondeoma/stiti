@@ -11,7 +11,7 @@ import scala.concurrent.duration.*
 
 /**
  * relayUrl は端末に配る中継の URL（wss://…/relay）, stun は STUN の宛先（host:port）.
- * serverName は端末に見せるサーバーの名前.
+ * serverName は端末に見せるサーバーの名前. admins はサーバー全体の管理者（IdP の sub. 開発用のログインは dev:名前）.
  */
 final case class ApiConfig(cookieSecure: Boolean,
                            publicUrl: String,
@@ -22,7 +22,15 @@ final case class ApiConfig(cookieSecure: Boolean,
                            version: String = "0.1.0",
                            serverName: String = "stiti",
                            relayUrl: Option[String] = None,
-                           stun: List[String] = Nil)
+                           stun: List[String] = Nil,
+                           admins: Set[String] = Set.empty)
+
+/** http(s) の URL から WebSocket の URL を作る（http → ws, https → wss. 末尾の / を除いて path を足す）. */
+object WsUrl {
+  def of(httpUrl: String, path: String): String =
+    (if httpUrl.startsWith("https://") then "wss://" + httpUrl.stripPrefix("https://")
+     else "ws://" + httpUrl.stripPrefix("http://")).stripSuffix("/") + path
+}
 
 /** HTML に埋め込む文字のエスケープ. */
 object Html {

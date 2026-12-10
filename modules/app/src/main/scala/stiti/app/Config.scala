@@ -21,11 +21,6 @@ object Config {
   private def hostOf(url: String): Option[String] =
     scala.util.Try(java.net.URI.create(url).getHost).toOption.flatMap(Option(_)).map(_.toLowerCase)
 
-  /** PUBLIC_URL から中継の URL を作る（http → ws, https → wss）. */
-  def relayUrlOf(pub: String): String =
-    (if pub.startsWith("https://") then "wss://" + pub.stripPrefix("https://")
-     else "ws://" + pub.stripPrefix("http://")) + "/relay"
-
   def load: IO[AppConfig] = IO.fromEither(
     (for {
       dbUrl <- required("DATABASE_URL")
@@ -74,6 +69,12 @@ object Config {
         case n if n >= 64 && n <= 1024 * 1024 => Right(n.toLong * 1024)
         case _ => Left("RELAY_RATE_KB は 64〜1048576（KB/秒）にしてください")
       }
+      // 持ち主が最後にログインしてから、端末のトークン・API トークンを使える日数（0 なら無期限）.
+      // IdP で外した人はログインできないので、遅くともこの日数で端末が VPN から外れる
+      reauthDays <- int("DEVICE_REAUTH_DAYS").getOrElse(30) match {
+        case n if n >= 0 && n <= 3650 => Right(n)
+        case _ => Left("DEVICE_REAUTH_DAYS は 0〜3650（日. 0 なら無期限）にしてください")
+      }
     } yield AppConfig(
       port = int("HTTP_PORT").getOrElse(8080),
       db = DbConfig(dbUrl, dbUser, dbPass, int("DATABASE_POOL_SIZE").getOrElse(16)),
@@ -86,11 +87,13 @@ object Config {
         rateLimit = rate,
         serverName = opt("SERVER_NAME").getOrElse(hostOf(pub).getOrElse("stiti")).take(60),
         // 端末に配る中継と STUN（既定は PUBLIC_URL のホスト）
-        relayUrl = opt("RELAY_URL").orElse(Option.when(roles.contains(Role.Relay))(relayUrlOf(pub))),
+        relayUrl = opt("RELAY_URL").orElse(Option.when(roles.contains(Role.Relay))(WsUrl.of(pub, "/relay"))),
         // STUN の役目がないノードは、STUN_PUBLIC で指定しない限り配らない（中継の URL と同じ扱い）
         stun = Some(list("STUN_PUBLIC")).filter(_.nonEmpty).getOrElse(
           if roles.contains(Role.Stun) then hostOf(pub).map(h => s"$h:${stunPort.value}").toList else Nil
-        )
+        ),
+        // サーバー全体の管理者（IdP の sub. 開発用のログインは dev:名前）. 利用者を無効にできる
+        admins = list("ADMIN_SUBS").toSet
       ),
       staticDir = opt("STATIC_DIR"),
       bindHost = bind,
@@ -98,6 +101,7 @@ object Config {
       stunPort = stunPort,
       stunBind = stunBind,
       relayRate = relayRate,
+      reauthDays = reauthDays,
       cluster = cluster
     )).left.map(new IllegalArgumentException(_))
   )

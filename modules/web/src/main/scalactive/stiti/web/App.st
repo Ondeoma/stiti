@@ -19,6 +19,7 @@ val routes: PathPatternRoutes = List(
   ("/device", _ => ApproveView()),
   ("/login", _ => LoginView()),
   ("/settings", _ => SettingsView()),
+  ("/admin", _ => AdminView()),
 )
 
 def mounted(s: State): Unit = {
@@ -42,6 +43,7 @@ def loggedIn = computed(Store.me.v.isDefined)
 def meBrief = Store.me.mapC(_.map(_.brief.person))
 def userName = Store.me.mapC(_.map(_.name).getOrElse(""))
 def userEmail = Store.me.mapC(_.flatMap(_.email).getOrElse(""))
+def isAdmin = Store.me.mapC(_.exists(_.admin))
 def loadingClass = Store.loading.mapC(l => if (l) "progress on" else "progress")
 val nav: List[(String, String)] = List("/" -> "ネットワーク", "/devices" -> "端末")
 def navClass(p: String) = Router.href.mapC { h =>
@@ -64,6 +66,7 @@ def navClass(p: String) = Router.href.mapC { h =>
       <div v-if="s.menu" class="menu" @click="s.menu := false">
         <div class="who"><b>{{ userName }}</b><span class="muted small">{{ userEmail }}</span></div>
         <RouterLink to="/settings">設定</RouterLink>
+        <RouterLink v-if="isAdmin" to="/admin">利用者の管理</RouterLink>
         <AccountSwitcher />
         <a href="#" @click.prevent="logout()">ログアウト</a>
       </div>

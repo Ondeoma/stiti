@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn success_v4_v6() {
         let tx = [0xAB; 12];
-        for a in ["203.0.113.5:41641", "[2001:db8::1]:3478"] {
+        for a in ["203.0.113.5:51820", "[2001:db8::1]:3478"] {
             let addr: SocketAddr = a.parse().unwrap();
             assert_eq!(parse_binding_success(&binding_success(&tx, addr), &tx), Some(addr));
             assert_eq!(parse_binding_success(&binding_success(&tx, addr), &[0; 12]), None);
