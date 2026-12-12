@@ -13,7 +13,7 @@ import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import stiti.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import stiti.core.ErrorCode
-import sbirds.http.{Errors, Health, JdkWebSocket, SecurityHeaders, Spa}
+import sbirds.http.{Errors, Health, JdkWebSocket, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 
@@ -98,11 +98,14 @@ object Main extends IOApp.Simple {
         lock = new JobLock(xa, cfg.cluster.fold(sbirds.http.Env.nodeId)(_.nodeId))
         _ <- purgeLoop(users, lock).background
         _ <- offlineLoop(devices, bus, lock).background
+        // IdP（sruru）で使えなくなった利用者を止める・戻す（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC を使うときだけ）
+        idpEvents = new IdpUserEvents(users, devices, bus)
+        coord = cfg.roles.contains(Role.Coord)
+        _ <- IO.whenA(coord)(UserReconciler.optional(oidc, http, lock, idpEvents)(users.idpSubs)).background
         _ <- if cfg.roles.contains(Role.Stun) then
           StunServer.run(cfg.stunBind, cfg.stunPort).evalMap(a => Log.println(s"[stiti] STUN listening on udp $a"))
         else Resource.unit[IO]
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames, cfg.oidc.map(_.issuer))))
-        coord = cfg.roles.contains(Role.Coord)
         rest =
           (if coord then
              ApiRoutes(
@@ -115,6 +118,9 @@ object Main extends IOApp.Simple {
                  new AdminRoutes(users, devices, bus, sess, cfg.api).routes
              ) <+> web.getOrElse(HttpRoutes.empty[IO])
            else HttpRoutes.empty[IO]) <+> Health.routes(Database.ping(xa)) <+> RumRoutes.routes
+        // IdP（sruru）からの知らせの受け口. 回数の制限（/auth/… はログインの枠で数える）の外に置く
+        // （sruru はまとめて止めた人の分を 1 つの IP から続けて送るため. 署名で確かめる）
+        userEvents = if coord then UserEventRoutes.optional(oidc, idpEvents) else HttpRoutes.empty[IO]
         // WebSocket をつなぐ回数の枠（サーバーの中で 1 つだけ作る）
         wsCounter = sbirds.http.RateLimit.counter(600).toList
         traced <- HttpTelemetry.middleware(
@@ -146,7 +152,7 @@ object Main extends IOApp.Simple {
             })
             // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
             SecurityHeaders.app(SecurityHeaders.Policy(hsts = SecurityHeaders.hsts(cfg.api.cookieSecure)))(
-              Errors.handle(traced((ws <+> rest).orNotFound), ErrorCode.Unexpected)
+              Errors.handle(traced((userEvents <+> ws <+> rest).orNotFound), ErrorCode.Unexpected)
             )
           }
           .build
@@ -170,7 +176,8 @@ object Main extends IOApp.Simple {
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
     List(
-      Metrics.gauge("stiti.users.total", "有効なユーザーの数")(q(sql"select count(*) from app_user where not disabled")),
+      Metrics.gauge("stiti.users.total", "有効なユーザーの数")(q(fr"select count(*) from app_user where" ++
+        UserCols.usable("app_user"))),
       Metrics.gauge("stiti.networks.total", "ネットワークの数")(q(sql"select count(*) from network")),
       Metrics.gauge("stiti.devices.total", "登録された端末の数")(q(sql"select count(*) from device")),
       Metrics.gauge("stiti.devices.online", "つないでいる端末の数", 30.seconds)(

@@ -192,5 +192,6 @@ final case class AdminUserDto(id: UUID,
                               name: String,
                               email: Option[String],
                               disabled: Boolean,
+                              idpRevoked: Boolean,
                               lastLoginAt: Option[String],
                               devices: Int) derives Encoder.AsObject, Decoder

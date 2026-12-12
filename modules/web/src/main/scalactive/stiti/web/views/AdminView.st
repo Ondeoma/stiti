@@ -42,13 +42,13 @@ def lastLogin(u: AdminUserDto): String = u.lastLoginAt.map(Fmt.dateTime).getOrEl
     <h1>利用者の管理</h1>
     <p v-if="s.denied" class="error">サーバーの管理者だけが開けます。</p>
     <section v-if="!s.denied.v" class="panel">
-      <p class="small muted">利用をやめた人（IdP で外した人など）は、ここで無効にしてください。IdP で外しただけでは、端末は最後のログインから DEVICE_REAUTH_DAYS の日数まで使えます。</p>
+      <p class="small muted">利用をやめた人は、ここで無効にしてください。IdP（sruru）で外した人は自動で止まり（「IdP で停止中」）、IdP で戻すと自動で戻ります。</p>
       <input type="search" v-model="s.q" placeholder="名前・メールアドレスで絞る" aria-label="名前・メールアドレスで絞る">
       <table class="users">
         <thead><tr><th>名前</th><th>メールアドレス</th><th>最後のログイン</th><th>端末</th><th></th></tr></thead>
         <tbody>
-          <tr v-for="u in shown(s)" :class='if (u.disabled) "off" else ""'>
-            <td>{{ u.name }}</td>
+          <tr v-for="u in shown(s)" :class='if (u.disabled || u.idpRevoked) "off" else ""'>
+            <td>{{ u.name }}<span v-if="u.idpRevoked" class="small muted">（IdP で停止中）</span></td>
             <td class="small">{{ u.email.getOrElse("—") }}</td>
             <td class="small">{{ lastLogin(u) }}</td>
             <td>{{ u.devices.toString }}</td>

@@ -14,6 +14,7 @@ import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.Authorization
+import org.http4s.implicits.*
 import org.typelevel.ci.CIString
 import sbirds.auth.{IdpDirectory, IdpUser, OidcConfig}
 import sbirds.db.*
@@ -49,7 +50,8 @@ class FlowSpec extends munit.CatsEffectSuite {
                        http: Client[IO],
                        users: UserStore,
                        sess: SessionAuth,
-                       xa: doobie.Transactor[IO])
+                       xa: doobie.Transactor[IO],
+                       idpEvents: IdpUserEvents)
 
   private val meshSecret = "mesh-test-secret-0123456789"
 
@@ -113,7 +115,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       nodes = List(ClusterNode("n1", url1), ClusterNode("n2", url2))
       _ <- Resource.eval(mesh1.sync(nodes) *> mesh2.sync(nodes) *> mesh3.sync(List(ClusterNode("n1", url1))))
       _ <- Resource.onFinalize(mesh1.stop *> mesh2.stop *> mesh3.stop)
-    } yield Env(url1, url2, url3, http, users, sess, xa)
+    } yield Env(url1, url2, url3, http, users, sess, xa, new IdpUserEvents(users, devices, bus))
 
   private val fixture = ResourceSuiteLocalFixture("env", env)
   override def munitFixtures = List(fixture)
@@ -698,6 +700,86 @@ class FlowSpec extends munit.CatsEffectSuite {
       }
       _ = assert(jId.toString.nonEmpty)
     } yield ()
+  }
+
+  test("IdP で止める: セッションを消し、端末の接続を切り、API トークン・端末のトークンを断る. 何度呼んでも同じで、戻すとトークンはそのまま使える") {
+    val e = fixture()
+    val idpRevokedAt = sql"select idp_revoked_at from app_user where sub = 'dev:pia'".query[Option[java.time.Instant]]
+    for {
+      root <- login(e, "root")
+      pia <- login(e, "pia")
+      (_, pToken) <- register(e, pia, "pi1", key(85), Nil)
+      (_, tok) <-
+        call(e, Method.POST, "/api/tokens", Some(ApiTokenReq("t", TokenScope.Read, None).asJson), cookie = Some(pia))
+      apiToken = tok.hcursor.get[String]("token").toOption.get
+      _ <- Ws.open(ws(e, "/api/control"), pToken).use { c =>
+        for {
+          _ <- c.send(s"""{"type":"hello","nodeKey":"${key(85)}"}""") *> c.textWhere(isNetmap)
+          _ <- e.idpEvents.revoked("dev:pia", "disabled")
+          closed <- c.textWhere(_.contains("STITI-3005"))
+          _ = assert(closed.isDefined, "IdP で止めた人の端末の接続が切れません")
+        } yield ()
+      }
+      first <- idpRevokedAt.unique.transact(e.xa)
+      // 2 回目（送り直し・照らし合わせ）でも同じ結果. 時刻は最初のまま
+      _ <- e.idpEvents.revoked("dev:pia", "access_removed")
+      second <- idpRevokedAt.unique.transact(e.xa)
+      _ = assert(first.isDefined && first == second)
+      (s1, _) <- call(e, Method.GET, "/api/networks", cookie = Some(pia))
+      (s2, _) <- call(e, Method.GET, "/api/networks", bearer = Some(apiToken))
+      _ = assertEquals((s1, s2), (Status.Unauthorized, Status.Unauthorized))
+      denied <- Ws.open(ws(e, "/api/control"), pToken).use(_ => IO.unit).attempt
+      _ = assert(denied.isLeft, "IdP で止めた人の端末のトークンでつなげます")
+      // 管理者の画面で「IdP で停止中」と分かる（管理者が無効にしたのではない）
+      (_, list) <- call(e, Method.GET, "/api/admin/users", cookie = Some(root))
+      _ = assert(list.as[List[AdminUserDto]].toOption.get.exists(u => u.name == "pia" && u.idpRevoked && !u.disabled))
+      // 戻すと、API トークン・端末のトークンはそのまま使える（消したセッションは戻らない）
+      _ <- e.idpEvents.restored("dev:pia") *> e.idpEvents.restored("dev:pia")
+      (s3, _) <- call(e, Method.GET, "/api/networks", bearer = Some(apiToken))
+      _ = assertEquals(s3, Status.Ok)
+      _ <- Ws.open(ws(e, "/api/control"), pToken).use { c =>
+        c.send(s"""{"type":"hello","nodeKey":"${key(85)}"}""") *> c.textWhere(isNetmap).map(n => assert(n.isDefined))
+      }
+      // 知らない sub は何もしない
+      _ <- e.idpEvents.revoked("sruru:nobody", "deleted") *> e.idpEvents.restored("sruru:nobody")
+    } yield ()
+  }
+
+  test("IdP で戻しても管理者の無効は残り、ログインに成功すると IdP で止めた印が外れる") {
+    val e = fixture()
+    for {
+      root <- login(e, "root")
+      _ <- login(e, "noah")
+      _ <- login(e, "olga")
+      noahId <- e.users.resolve("noah@example.com").map(_.get.id)
+      (s0, _) <- call(e, Method.POST, s"/api/admin/users/$noahId/disable", cookie = Some(root))
+      _ = assertEquals(s0, Status.NoContent)
+      _ <- e.idpEvents.revoked("dev:noah", "disabled") *> e.idpEvents.restored("dev:noah")
+      noah <- e.users.find(noahId)
+      _ = assert(noah.exists(_.disabled), "IdP で戻すと管理者の無効まで外れます")
+      // ログイン（upsert）で IdP の印が外れる
+      _ <- e.idpEvents.revoked("dev:olga", "consent_revoked")
+      before <- e.users.resolve("olga@example.com")
+      _ = assertEquals(before, None)
+      olga <- e.users.upsert("dev:olga", "olga", Some("olga@example.com"), None)
+      _ = assert(!olga.disabled)
+      mark <- sql"select idp_revoked_at, idp_revoked_reason from app_user where sub = 'dev:olga'"
+        .query[(Option[java.time.Instant], Option[String])].unique.transact(e.xa)
+      _ = assertEquals(mark, (None, None))
+    } yield ()
+  }
+
+  test("IdP の知らせの受け口: OIDC を使うときだけ /auth/user-events をつなぎ、偽の JWT は 401") {
+    val e = fixture()
+    val oidcCfg = OidcConfig("http://sruru.test", "stiti", "secret", "http://localhost:0/auth/callback")
+    val form = UrlForm("user_update_token" -> "not-a-jwt")
+    for {
+      oidc <- sbirds.auth.OidcClient.create(oidcCfg, Client.fromHttpApp(HttpApp.notFound[IO]))
+      on = sbirds.http.UserEventRoutes.optional(Some(oidc), e.idpEvents).orNotFound
+      off = sbirds.http.UserEventRoutes.optional(None, e.idpEvents).orNotFound
+      r1 <- on.run(Request[IO](Method.POST, uri"/auth/user-events").withEntity(form))
+      r2 <- off.run(Request[IO](Method.POST, uri"/auth/user-events").withEntity(form))
+    } yield assertEquals((r1.status, r2.status), (Status.Unauthorized, Status.NotFound))
   }
 
   test("ログインの期限: 最後のログインから reauthDays を過ぎた人の端末のトークン・API トークンは使えない") {

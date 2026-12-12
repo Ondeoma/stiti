@@ -12,7 +12,10 @@ import stiti.shared.*
 import java.time.Instant
 import java.util.UUID
 
-/** avatarUrl は表示するアイコン（保存したものがあればその URL、なければ IdP の画像）. */
+/**
+ * avatarUrl は表示するアイコン（保存したものがあればその URL、なければ IdP の画像）.
+ * disabled は使えない人か（管理者が無効にした、または IdP（sruru）で止めた. UserCols.usable）.
+ */
 final case class User(id: UUID,
                       sub: String,
                       name: String,
@@ -36,13 +39,16 @@ object UserCols {
   /** UserBrief の列（id, name, email, アイコン）. */
   def brief(a: String): Fragment = Fragment.const(s"$a.id, $a.name, $a.email,") ++ avatar(a)
 
+  /** 管理者が無効にしておらず、IdP（sruru）でも止めていない利用者か. */
+  def usable(a: String): Fragment = Fragment.const(s"(not $a.disabled and $a.idp_revoked_at is null)")
+
   /**
-   * 使える状態の利用者か: 無効にされておらず、reauthDays が正なら、最後にログインしてからその日数以内.
+   * 使える状態の利用者か: 無効にされておらず（usable）、reauthDays が正なら、最後にログインしてからその日数以内.
    * IdP（sruru）で外された人はログインできないので、端末のトークン・API トークンもこの日数で使えなくなる.
    */
   def active(a: String, reauthDays: Int): Fragment =
-    if reauthDays <= 0 then Fragment.const(s"(not $a.disabled)")
-    else Fragment.const(s"(not $a.disabled and $a.last_login_at > now() - make_interval(days => $reauthDays))")
+    if reauthDays <= 0 then usable(a)
+    else usable(a) ++ Fragment.const(s"and $a.last_login_at > now() - make_interval(days => $reauthDays)")
 }
 
 /**
@@ -52,13 +58,16 @@ object UserCols {
 final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends TxStore(xa) {
 
   private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
-    fr", timezone, disabled, avatar_version is not null"
+    fr", timezone, not" ++ UserCols.usable("app_user") ++ fr", avatar_version is not null"
 
-  /** ログインのたびに作成・更新する（名前・メール・アイコンは IdP の値に合わせる）. */
+  /**
+   * ログインのたびに作成・更新する（名前・メール・アイコンは IdP の値に合わせる）.
+   * IdP で止めた印も外す（ログインできたのは、IdP が使ってよいと判断したため. 管理者の disabled は変えない）.
+   */
   def upsert(sub: String, name: String, email: Option[String], avatar: Option[String]): IO[User] = tx(
     (fr"""insert into app_user (id, sub, name, email, avatar_url, last_login_at) values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email,
-            avatar_url = excluded.avatar_url, last_login_at = now()
+            avatar_url = excluded.avatar_url, last_login_at = now(), idp_revoked_at = null, idp_revoked_reason = null
           returning""" ++ cols).query[User].unique
   )
 
@@ -82,7 +91,8 @@ final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends TxStore(x
     scala.util.Try(UUID.fromString(t)).toOption match {
       case Some(id) => findC(id).map(_.filterNot(_.disabled))
       // 同じメールアドレスの人が複数いるときは、どの人か決められないので見つからないことにする
-      case None => (fr"select" ++ cols ++ fr"from app_user where not disabled and lower(email) = lower($t) limit 2")
+      case None => (fr"select" ++ cols ++ fr"from app_user where" ++ UserCols.usable("app_user") ++
+          fr"and lower(email) = lower($t) limit 2")
           .query[User].to[List].map {
             case List(u) => Some(u)
             case _ => None
@@ -196,11 +206,11 @@ final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends TxStore(x
 
   /** 利用者の一覧（サーバー全体の管理者の画面）. */
   def listForAdmin: IO[List[AdminUserDto]] = tx(
-    sql"""select a.id, a.name, a.email, a.disabled, a.last_login_at,
+    sql"""select a.id, a.name, a.email, a.disabled, a.idp_revoked_at is not null, a.last_login_at,
                  (select count(*) from device d where d.user_id = a.id)::int
-          from app_user a order by a.disabled, a.name, a.created_at"""
-      .query[(UUID, String, Option[String], Boolean, Option[Instant], Int)].to[List]
-      .map(_.map(r => AdminUserDto(r._1, r._2, r._3, r._4, r._5.map(_.toString), r._6)))
+          from app_user a order by a.disabled or a.idp_revoked_at is not null, a.name, a.created_at"""
+      .query[(UUID, String, Option[String], Boolean, Boolean, Option[Instant], Int)].to[List]
+      .map(_.map(r => AdminUserDto(r._1, r._2, r._3, r._4, r._5, r._6.map(_.toString), r._7)))
   )
 
   /**
@@ -216,6 +226,23 @@ final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends TxStore(x
           sql"update api_token set revoked_at = now() where user_id = $id and revoked_at is null".update.run.as(true)
     )
   )
+
+  // ---------------------------------------------------------------- IdP（sruru）で止める・戻す
+
+  /** IdP で止める・戻す SQL（sbirds-lib の IdpRevokeSql）. */
+  private val idp = IdpRevokeSql()
+
+  /**
+   * IdP で止める: 印を付け（付いていれば時刻は変えない）、セッションを消す. API トークン・端末のトークンは消さず、使うたびに印を見て断る.
+   * 何度呼んでも同じ結果になる. 止めた人の ID を返す（知らない sub は None）.
+   */
+  def idpRevoke(sub: String, reason: String): IO[Option[UUID]] = tx(idp.revoke(sub, reason)).map(_.map(_.id))
+
+  /** IdP で止めた印だけを外す（管理者の disabled は変えない）. 印を外した人の ID を返す（知らない sub・止めていない人は None）. */
+  def idpRestore(sub: String): IO[Option[UUID]] = tx(idp.restore(sub))
+
+  /** IdP（sruru）の利用者の sub の一覧（照らし合わせ用. 止めた人も含める. 開発用のログインの人は除く）. */
+  def idpSubs: IO[List[String]] = tx(idp.subs())
 
   // ---------------------------------------------------------------- ログイン途中の状態（OIDC）
 
