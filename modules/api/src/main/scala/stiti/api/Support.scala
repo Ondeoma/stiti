@@ -10,6 +10,7 @@ import scala.concurrent.duration.*
 /**
  * relayUrl は端末に配る中継の URL（wss://…/relay）, stun は STUN の宛先（host:port）.
  * serverName は端末に見せるサーバーの名前. admins はサーバー全体の管理者（IdP の sub. 開発用のログインは dev:名前）.
+ * memberAddPerMinute は、メンバーの追加を利用者ごとに数える 1 分あたりの回数（0 なら数えない）.
  */
 final case class ApiConfig(cookieSecure: Boolean,
                            publicUrl: String,
@@ -21,7 +22,8 @@ final case class ApiConfig(cookieSecure: Boolean,
                            serverName: String = "stiti",
                            relayUrl: Option[String] = None,
                            stun: List[String] = Nil,
-                           admins: Set[String] = Set.empty)
+                           admins: Set[String] = Set.empty,
+                           memberAddPerMinute: Int = 10)
 
 /** http(s) の URL から WebSocket の URL を作る（http → ws, https → wss. 末尾の / を除いて path を足す）. */
 object WsUrl {

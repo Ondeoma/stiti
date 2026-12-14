@@ -41,6 +41,10 @@ object Api extends sbirds.web.ApiBase {
     patchUnit(s"/api/networks/$id/members/$user", RoleReq(role).asJson)
   def removeMember(id: UUID, user: UUID): Future[Unit] = delete(s"/api/networks/$id/members/$user")
   def joinNetwork(id: UUID, device: UUID): Future[Unit] = postUnit(s"/api/networks/$id/devices", JoinReq(device).asJson)
+
+  /** 自分がメンバーに加えられたことの知らせ（まだ既読にしていないもの）. */
+  def memberNotices(): Future[List[MemberNoticeDto]] = get[List[MemberNoticeDto]]("/api/member-notices")
+  def readMemberNotice(id: UUID): Future[Unit] = postUnit(s"/api/member-notices/$id/read", Json.obj())
   def leaveNetwork(id: UUID, device: UUID): Future[Unit] = delete(s"/api/networks/$id/devices/$device")
   def setAddress(id: UUID, device: UUID, address: String): Future[Unit] =
     putUnit(s"/api/networks/$id/devices/$device/address", AddressReq(address).asJson)

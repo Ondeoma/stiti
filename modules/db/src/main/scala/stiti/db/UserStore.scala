@@ -143,12 +143,13 @@ final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends SessionTx
 
   /**
    * 期限の切れたセッション・ログイン途中の状態・端末の登録の申し込みと、失効させてから30日たった API トークン、
-   * 古くなった端末の承認の知らせ（DeviceStore.NoticeDays）を消す.
+   * 古くなった端末の承認の知らせ・メンバーに加えられた知らせ（DeviceStore.NoticeDays）を消す.
    */
   def purgeExpired(now: Instant): IO[Unit] = tx(sessions.purge(now) *>
     sql"delete from api_token where revoked_at < now() - interval '30 days'".update.run *>
     sql"delete from device_auth where expires_at < $now".update.run *>
-    sql"delete from device_notice where approved_at < now() - make_interval(days => ${DeviceStore.NoticeDays})".update.run.void)
+    sql"delete from device_notice where approved_at < now() - make_interval(days => ${DeviceStore.NoticeDays})".update.run *>
+    sql"delete from member_notice where added_at < now() - make_interval(days => ${DeviceStore.NoticeDays})".update.run.void)
 
   // ---------------------------------------------------------------- API トークン
 

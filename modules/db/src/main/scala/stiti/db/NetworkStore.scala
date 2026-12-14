@@ -113,26 +113,56 @@ final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
       .map(_.map(r => MemberDto(UserBrief(r._1, r._2, r._3, r._4), r._5, r._6.toString)))
   )
 
-  /** 追加か、役割を変える. */
-  def addMember(id: UUID, userId: UUID, role: String): IO[Unit] = tx(
-    sql"""insert into network_member (network_id, user_id, role) values ($id, $userId, $role)
-          on conflict (network_id, user_id) do update set role = excluded.role""".update.run.void
+  /**
+   * 加える. すでにメンバーなら役割を変える（最後の管理者は member にできない）.
+   * 新しく加えたときは、同じトランザクションで加えられた人への知らせ（member_notice）を残す. byName は加えた人の名前.
+   */
+  def addMember(id: UUID, userId: UUID, role: String, byName: String): IO[Either[ErrorCode, Unit]] = tx(
+    lockMembers(id) *> roleC(id, userId).flatMap {
+      case Some(cur) => setRoleC(id, userId, cur, role)
+      case None =>
+        sql"insert into network_member (network_id, user_id, role) values ($id, $userId, $role)".update.run *>
+          sql"""insert into member_notice (id, user_id, network_id, network_name, added_by, role)
+                select ${UUID.randomUUID()}, $userId, id, name, $byName, $role from network where id = $id""".update.run
+            .as(().asRight[ErrorCode])
+    }
   )
 
   /** 役割を変える. 最後の管理者は member にできない. */
   def setRole(id: UUID, userId: UUID, role: String): IO[Either[ErrorCode, Unit]] = tx(
-    lockMembers(id) *>
-      sql"select role from network_member where network_id = $id and user_id = $userId".query[String]
-        .option.flatMap {
-          case None => ErrorCode.MemberNotFound.asLeft[Unit].pure[ConnectionIO]
-          case Some(cur) =>
-            val update = sql"update network_member set role = $role where network_id = $id and user_id = $userId"
-              .update.run.as(().asRight[ErrorCode])
-            // 最後の管理者は外せない
-            if cur == NetRole.Owner && role != NetRole.Owner then
-              ownersC(id).flatMap(n => if n <= 1 then ErrorCode.LastOwner.asLeft[Unit].pure[ConnectionIO] else update)
-            else update
-        }
+    lockMembers(id) *> roleC(id, userId).flatMap {
+      case None => ErrorCode.MemberNotFound.asLeft[Unit].pure[ConnectionIO]
+      case Some(cur) => setRoleC(id, userId, cur, role)
+    }
+  )
+
+  private def roleC(id: UUID, userId: UUID): ConnectionIO[Option[String]] =
+    sql"select role from network_member where network_id = $id and user_id = $userId".query[String].option
+
+  /** 役割を cur から role に変える（lockMembers の中で呼ぶ）. 最後の管理者は外せない. */
+  private def setRoleC(id: UUID, userId: UUID, cur: String, role: String): ConnectionIO[Either[ErrorCode, Unit]] = {
+    val update = sql"update network_member set role = $role where network_id = $id and user_id = $userId"
+      .update.run.as(().asRight[ErrorCode])
+    if cur == NetRole.Owner && role != NetRole.Owner then
+      ownersC(id).flatMap(n => if n <= 1 then ErrorCode.LastOwner.asLeft[Unit].pure[ConnectionIO] else update)
+    else update
+  }
+
+  // ---------------------------------------------------------------- メンバーに加えられた知らせ
+
+  /** まだ既読にしていない、メンバーに加えられた知らせ（端末の承認の知らせと同じく NoticeDays 日以内. 新しいものから）. */
+  def notices(userId: UUID): IO[List[MemberNoticeDto]] = tx(
+    sql"""select id, network_id, network_name, added_by, role, added_at from member_notice
+          where user_id = $userId and read_at is null and added_at > now() - make_interval(days => ${DeviceStore.NoticeDays})
+          order by added_at desc limit ${DeviceStore.MaxNotices}"""
+      .query[(UUID, Option[UUID], String, String, String, Instant)].to[List]
+      .map(_.map(r => MemberNoticeDto(r._1, r._2, r._3, r._4, r._5, r._6.toString)))
+  )
+
+  /** 知らせを既読にする（本人のものだけ）. 見つからなければ false. */
+  def readNotice(id: UUID, userId: UUID): IO[Boolean] = tx(
+    sql"update member_notice set read_at = now() where id = $id and user_id = $userId and read_at is null"
+      .update.run.map(_ > 0)
   )
 
   /** メンバーを外す. その人の端末もネットワークから抜ける. 相手の一覧を配り直す端末（外した人の端末と、残る端末）を返す. */

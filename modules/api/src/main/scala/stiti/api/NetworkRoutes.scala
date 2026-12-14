@@ -5,19 +5,24 @@ import cats.syntax.all.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import sbirds.auth.IdpDirectory
+import sbirds.http.RateCounter
 import stiti.core.{Cidr, ErrorCode, Ip4}
 import stiti.db.*
 import stiti.shared.*
 
 import java.util.UUID
 
-/** ネットワーク・メンバー・ネットワークの中の端末（仮想 IP）. 変更したら、関係する端末に相手の一覧を配り直す. */
+/**
+ * ネットワーク・メンバー・ネットワークの中の端末（仮想 IP）. 変更したら、関係する端末に相手の一覧を配り直す.
+ * addLimit は、メンバーの追加を利用者ごとに数える枠（None なら数えない. IP ごとの枠は ApiRoutes で別に数える）.
+ */
 final class NetworkRoutes(networks: NetworkStore,
                           devices: DeviceStore,
                           users: UserStore,
                           bus: PeerMapBus,
                           idp: IdpDirectory,
-                          val sessions: SessionAuth)
+                          val sessions: SessionAuth,
+                          addLimit: Option[RateCounter] = None)
   extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -35,6 +40,8 @@ final class NetworkRoutes(networks: NetworkStore,
       deleteDevice(req, id, did)
     case req @ PUT -> Root / "api" / "networks" / UuidVar(id) / "devices" / UuidVar(did) / "address" =>
       putAddress(req, id, did)
+    case req @ GET -> Root / "api" / "member-notices" => getNotices(req)
+    case req @ POST -> Root / "api" / "member-notices" / UuidVar(id) / "read" => postNoticeRead(req, id)
   }
 
   private def getNetworks(req: Request[IO]): IO[Response[IO]] =
@@ -69,35 +76,45 @@ final class NetworkRoutes(networks: NetworkStore,
   private def deleteNetwork(req: Request[IO], id: UUID): IO[Response[IO]] =
     owner(req, id)(_ => networks.delete(id).flatMap(ids => bus.publish(ids) *> NoContent()))
 
+  /**
+   * メンバーを加える（すでにメンバーなら役割を変える）. 本人の同意は求めない（社内の使い方）. 加えられた人には画面で知らせる.
+   * だれがいるかを探る手段にならないよう、加えられなかったとき（sruru にも stiti にもいない・無効にされている・メールアドレスが重なる）も
+   * 加えたときと同じ 204 を返す. 管理者に見えるのは、実際に加えられた人（メンバーの一覧）だけ.
+   * 1 回ごとに sruru へ問い合わせるので、利用者ごとに回数を数える（addLimit. 超えたら 429）.
+   */
   private def postMember(req: Request[IO], id: UUID): IO[Response[IO]] =
-    owner(req, id)(_ =>
-      body[MemberReq](req)(r =>
-        if !NetRole.all.contains(r.role) then err(ErrorCode.RoleInvalid)
-        else
-          resolveMember(r.user).flatMap {
-            case None => err(ErrorCode.MemberUserNotFound)
-            case Some(target) =>
-              networks.role(id, target.id).flatMap {
-                // すでにメンバーなら役割を変える（最後の管理者を外さないよう setRole で確かめる）
-                case Some(_) => networks.setRole(id, target.id, r.role).flatMap(_.fold(err(_), _ => NoContent()))
-                case None => networks.addMember(id, target.id, r.role) *> NoContent()
-              }
-          }
+    owner(req, id)(u =>
+      limited(u)(
+        body[MemberReq](req)(r =>
+          if !NetRole.all.contains(r.role) then err(ErrorCode.RoleInvalid)
+          else
+            resolveMember(r.user).flatMap {
+              case None => NoContent()
+              case Some(target) =>
+                networks.addMember(id, target.id, r.role, u.name).flatMap(_.fold(err(_), _ => NoContent()))
+            }
+        )
       )
     )
 
+  /** メンバーの追加を、利用者ごとの枠で数える. 超えたら 429（Retry-After 付き）. */
+  private def limited(u: User)(f: => IO[Response[IO]]): IO[Response[IO]] =
+    addLimit.fold(f)(_.hit(u.id.toString).flatMap {
+      case None => f
+      case Some(wait) => err(ErrorCode.MemberAddTooMany).map(_.putHeaders("Retry-After" -> wait.toString))
+    })
+
   /**
-   * 加える人を決める. stiti にいなければ、メールアドレスで sruru を探し、まだログインしたことのない人を先に登録してから探し直す.
+   * 加える人を決める. メールアドレスなら、sruru で探して、まだログインしたことのない人を先に登録してから stiti を探す.
+   * stiti にすでにいても sruru に問い合わせる（応答にかかる時間で、sruru・stiti にいるかが分からないように）.
    * sruru は部分一致で探すので、メールアドレスがそのまま一致する人だけを登録する（別人を登録しない）.
    */
-  private def resolveMember(who: String): IO[Option[User]] =
-    users.resolve(who).flatMap {
-      case None if who.contains("@") =>
-        val email = who.trim
-        idp.preload(email)(u => IO.whenA(u.email.exists(_.equalsIgnoreCase(email)))(users.preRegister(u))) *>
-          users.resolve(email)
-      case found => IO.pure(found)
-    }
+  private def resolveMember(who: String): IO[Option[User]] = {
+    val t = who.trim
+    IO.whenA(t.contains("@"))(
+      idp.preload(t)(u => IO.whenA(u.email.exists(_.equalsIgnoreCase(t)))(users.preRegister(u)))
+    ) *> users.resolve(t)
+  }
 
   private def patchMember(req: Request[IO], id: UUID, uid: UUID): IO[Response[IO]] =
     owner(req, id)(_ =>
@@ -145,6 +162,15 @@ final class NetworkRoutes(networks: NetworkStore,
             published(bus)(networks.setAddress(id, did, ip))
         }
       )
+    )
+
+  /** 自分がメンバーに加えられたことの知らせ（まだ既読にしていないもの）. */
+  private def getNotices(req: Request[IO]): IO[Response[IO]] =
+    authed(req)(u => networks.notices(u.id).flatMap(Ok(_)))
+
+  private def postNoticeRead(req: Request[IO], id: UUID): IO[Response[IO]] =
+    authed(req)(u =>
+      networks.readNotice(id, u.id).flatMap(if _ then NoContent() else err(ErrorCode.MemberNoticeNotFound))
     )
 
   private def input(r: NetworkReq): Either[String, (String, Option[Cidr])] =

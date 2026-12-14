@@ -134,6 +134,17 @@ final case class DeviceNoticeDto(id: UUID,
                                  approvedAt: String) derives Encoder.AsObject, Decoder
 
 /**
+ * ネットワークのメンバーに加えられたことの知らせ（まだ既読にしていないもの）. ネットワークの名前・加えた人の名前（addedBy）・役割は加えたときの値.
+ * networkId は、ネットワークがもう消されていれば None.
+ */
+final case class MemberNoticeDto(id: UUID,
+                                 networkId: Option[UUID],
+                                 networkName: String,
+                                 addedBy: String,
+                                 role: String,
+                                 addedAt: String) derives Encoder.AsObject, Decoder
+
+/**
  * 承認の画面で見せる、登録の申し込み. clientIp は申し込んだ IP（自分が始めたものかを確かめる手がかり）.
  * sameNetwork は、申し込んだ IP と承認する人の IP が同じか（IPv6 は /64 で比べる）. 違えば、他人の申し込みの疑いがある.
  */

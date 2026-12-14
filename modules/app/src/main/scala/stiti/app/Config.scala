@@ -71,6 +71,11 @@ object Config {
       }
       // 持ち主が最後にログインしてから、端末のトークン・API トークンを使える日数（0 なら無期限）.
       // IdP で外した人はログインできないので、遅くともこの日数で端末が VPN から外れる
+      // メンバーの追加を利用者ごとに数える 1 分あたりの回数（1 回ごとに sruru へ問い合わせるため. 0 なら数えない）
+      memberAdd <- int("RATE_LIMIT_MEMBER_ADD").getOrElse(10) match {
+        case n if n >= 0 && n <= 10000 => Right(n)
+        case _ => Left("RATE_LIMIT_MEMBER_ADD は 0〜10000（1 分あたりの回数. 0 なら数えない）にしてください")
+      }
       reauthDays <- int("DEVICE_REAUTH_DAYS").getOrElse(30) match {
         case n if n >= 0 && n <= 3650 => Right(n)
         case _ => Left("DEVICE_REAUTH_DAYS は 0〜3650（日. 0 なら無期限）にしてください")
@@ -93,7 +98,8 @@ object Config {
           if roles.contains(Role.Stun) then hostOf(pub).map(h => s"$h:${stunPort.value}").toList else Nil
         ),
         // サーバー全体の管理者（IdP の sub. 開発用のログインは dev:名前）. 利用者を無効にできる
-        admins = list("ADMIN_SUBS").toSet
+        admins = list("ADMIN_SUBS").toSet,
+        memberAddPerMinute = memberAdd
       ),
       staticDir = opt("STATIC_DIR"),
       bindHost = bind,

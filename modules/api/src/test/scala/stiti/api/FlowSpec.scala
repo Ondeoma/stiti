@@ -102,7 +102,16 @@ class FlowSpec extends munit.CatsEffectSuite {
             users,
             sess,
             cfg,
-            new NetworkRoutes(networks, devices, users, bus, idp, sess).routes <+>
+            // メンバーの追加の枠は、時計を止めて数える（1 分の区切りをまたいで数え直さないように）
+            new NetworkRoutes(
+              networks,
+              devices,
+              users,
+              bus,
+              idp,
+              sess,
+              sbirds.http.RateLimit.counter(MemberAddLimit, IO.pure(scala.concurrent.duration.Duration.Zero))
+            ).routes <+>
               new DeviceRoutes(devices, networks, auth, bus, sess, cfg).routes <+>
               new AdminRoutes(users, devices, bus, sess, cfg).routes
           )).orNotFound
@@ -127,9 +136,16 @@ class FlowSpec extends munit.CatsEffectSuite {
     IdpUser("sruru:ohanako", "大花子", Some("ohanako@example.com"))
   )
 
+  /** テストのサーバーで、メンバーの追加を利用者ごとに数える 1 分あたりの回数. */
+  private val MemberAddLimit = 5
+
+  /** sruru に問い合わせた q（stiti にいる人でも問い合わせるかを確かめる）. */
+  private val directoryQueries = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+
   /** sruru の `GET /api/directory/users` の代わり（本物と同じく、名前・メールアドレスの部分一致で探す）. */
   private val fakeDirectory: HttpApp[IO] = HttpApp[IO] { req =>
     val q = req.uri.query.params.getOrElse("q", "").toLowerCase
+    directoryQueries.add(q)
     val found = idpUsers.filter(u => u.name.toLowerCase.contains(q) || u.email.exists(_.toLowerCase.contains(q)))
     IO.pure(Response[IO](Status.Ok).withEntity(Json.obj("users" -> found.map(u =>
       Json.obj("sub" -> u.sub.asJson, "name" -> u.name.asJson, "email" -> u.email.asJson)
@@ -608,9 +624,9 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assert(names.contains("花子"), names)
       ohanako <- e.users.resolve("ohanako@example.com")
       _ = assertEquals(ohanako, None)
-      // 部分一致しただけ（だれのメールアドレスとも同じでない）なら、だれも登録せず見つからない
+      // 部分一致しただけ（だれのメールアドレスとも同じでない）なら、だれも登録しない（応答は加えたときと同じ 204）
       (s2, b2) <- add(owner, netId, "nako@example.com")
-      _ = assertEquals((s2, b2.hcursor.get[String]("code").toOption), (Status.NotFound, Some("STITI-2006")))
+      _ = assertEquals(s2, Status.NoContent, b2.noSpaces)
       hanako <- e.users.resolve("hanako@example.com")
       _ = assertEquals(hanako.map(_.sub), Some("sruru:hanako"))
     } yield ()
@@ -875,6 +891,116 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ <- notices(quin).map(l => assertEquals(l, Nil))
       _ <- e.users.purgeExpired(java.time.Instant.now())
       left <- sql"select count(*)::int from device_notice where device_name = 'old'".query[Int].unique.transact(e.xa)
+      _ = assertEquals(left, 0)
+    } yield ()
+  }
+
+  test("メンバーの追加: いない・無効・すでにメンバーでも同じ 204 で、stiti にいる人でも sruru に問い合わせ、一覧に出るのは加えた人だけ") {
+    val e = fixture()
+    def add(who: String, cookie: String, netId: UUID, role: String = NetRole.Member) =
+      call(e, Method.POST, s"/api/networks/$netId/members", Some(MemberReq(who, role).asJson), cookie = Some(cookie))
+    for {
+      sam <- login(e, "sam")
+      _ <- login(e, "tess")
+      _ <- login(e, "ugo")
+      ugo <- e.users.resolve("ugo@example.com").map(_.get)
+      _ <- e.users.setDisabled(ugo.id, true)
+      (_, net) <- call(e, Method.POST, "/api/networks", Some(NetworkReq("揃える").asJson), cookie = Some(sam))
+      netId = net.hcursor.get[UUID]("id").toOption.get
+      _ = directoryQueries.clear()
+      rs <- List(
+        add("tess@example.com", sam, netId), // stiti にいる
+        add("tess@example.com", sam, netId, NetRole.Owner), // すでにメンバー（役割を変える）
+        add("nobody@example.com", sam, netId), // sruru にも stiti にもいない
+        add("ugo@example.com", sam, netId), // 無効にされている
+        add(UUID.randomUUID().toString, sam, netId) // いない ID
+      ).sequence
+      _ = assertEquals(rs.map(_._1), List.fill(5)(Status.NoContent), rs.map(_._2.noSpaces))
+      _ = assertEquals(rs.map(_._2), List.fill(5)(Json.Null))
+      // stiti にいる人（tess）でも、メールアドレスなら毎回 sruru に問い合わせる（ID では問い合わせない）
+      _ = assertEquals(
+        directoryQueries.toArray.toList,
+        List("tess@example.com", "tess@example.com", "nobody@example.com", "ugo@example.com")
+      )
+      (_, detail) <- call(e, Method.GET, s"/api/networks/$netId", cookie = Some(sam))
+      ms = detail.hcursor.downField("members").as[List[MemberDto]].toOption.get
+      _ = assertEquals(ms.map(m => (m.user.name, m.role)).toSet, Set("sam" -> NetRole.Owner, "tess" -> NetRole.Owner))
+    } yield ()
+  }
+
+  test("メンバーの追加: 利用者ごとに 1 分の回数を数え、超えたら 429（Retry-After 付き）. ほかの人は数えない") {
+    val e = fixture()
+    def add(cookie: String, netId: UUID, n: Int) =
+      call(
+        e,
+        Method.POST,
+        s"/api/networks/$netId/members",
+        Some(MemberReq(s"limit-$n@example.com").asJson),
+        cookie = Some(cookie)
+      )
+    for {
+      vic <- login(e, "vic")
+      wes <- login(e, "wes")
+      (_, n1) <- call(e, Method.POST, "/api/networks", Some(NetworkReq("数える1").asJson), cookie = Some(vic))
+      (_, n2) <- call(e, Method.POST, "/api/networks", Some(NetworkReq("数える2").asJson), cookie = Some(wes))
+      net1 = n1.hcursor.get[UUID]("id").toOption.get
+      net2 = n2.hcursor.get[UUID]("id").toOption.get
+      ok <- (1 to MemberAddLimit).toList.traverse(add(vic, net1, _))
+      _ = assertEquals(ok.map(_._1), List.fill(MemberAddLimit)(Status.NoContent))
+      _ = directoryQueries.clear()
+      (s1, b1) <- add(vic, net1, 99)
+      _ = assertEquals((s1, b1.hcursor.get[String]("code").toOption), (Status.TooManyRequests, Some("STITI-2016")))
+      // 断ったときは sruru に問い合わせない
+      _ = assertEquals(directoryQueries.toArray.toList, Nil)
+      (s2, _) <- add(wes, net2, 1)
+      _ = assertEquals(s2, Status.NoContent)
+    } yield ()
+  }
+
+  test("メンバーに加えられた知らせ: 加えられた人にだけ出て、役割を変えても増えず、既読にすると消え、他人は既読にできない. ネットワークを消すと networkId が空になり、30 日を過ぎたものは出ず掃除で消える") {
+    val e = fixture()
+    def notices(c: String) =
+      call(e, Method.GET, "/api/member-notices", cookie = Some(c)).map { (st, j) =>
+        assertEquals(st, Status.Ok, j.noSpaces)
+        j.as[List[MemberNoticeDto]].toOption.get
+      }
+    def add(cookie: String, netId: UUID, who: String, role: String = NetRole.Member) =
+      call(e, Method.POST, s"/api/networks/$netId/members", Some(MemberReq(who, role).asJson), cookie = Some(cookie))
+    for {
+      xan <- login(e, "xan")
+      yui <- login(e, "yui")
+      (_, net) <- call(e, Method.POST, "/api/networks", Some(NetworkReq("知らせ").asJson), cookie = Some(xan))
+      netId = net.hcursor.get[UUID]("id").toOption.get
+      _ <- add(xan, netId, "yui@example.com")
+      // すでにメンバーなら役割を変えるだけで、知らせは増えない
+      _ <- add(xan, netId, "yui@example.com", NetRole.Owner)
+      ns <- notices(yui)
+      _ = assertEquals(
+        ns.map(n => (n.networkId, n.networkName, n.addedBy, n.role)),
+        List((Some(netId), "知らせ", "xan", NetRole.Member))
+      )
+      n = ns.head
+      // 加えた人（作った人）には出ない. 他人は既読にできない
+      _ <- notices(xan).map(l => assertEquals(l, Nil))
+      (s1, _) <- call(e, Method.POST, s"/api/member-notices/${n.id}/read", cookie = Some(xan))
+      _ = assertEquals(s1, Status.NotFound)
+      // ネットワークを消しても知らせは残り（ネットワークは空）、既読にすると消える
+      (s2, _) <- call(e, Method.DELETE, s"/api/networks/$netId", cookie = Some(xan))
+      _ = assertEquals(s2, Status.NoContent)
+      _ <- notices(yui).map(l => assertEquals(l.map(_.networkId), List(None)))
+      (s3, _) <- call(e, Method.POST, s"/api/member-notices/${n.id}/read", cookie = Some(yui))
+      _ = assertEquals(s3, Status.NoContent)
+      _ <- notices(yui).map(l => assertEquals(l, Nil))
+      (s4, _) <- call(e, Method.POST, s"/api/member-notices/${n.id}/read", cookie = Some(yui))
+      _ = assertEquals(s4, Status.NotFound)
+      // 30 日を過ぎた知らせは、既読にしていなくても出ず、掃除で消える
+      (_, net2) <- call(e, Method.POST, "/api/networks", Some(NetworkReq("古い").asJson), cookie = Some(xan))
+      _ <- add(xan, net2.hcursor.get[UUID]("id").toOption.get, "yui@example.com")
+      _ <- sql"update member_notice set added_at = now() - interval '31 days' where network_name = '古い'".update.run
+        .transact(e.xa)
+      _ <- notices(yui).map(l => assertEquals(l, Nil))
+      _ <- e.users.purgeExpired(java.time.Instant.now())
+      left <- sql"select count(*)::int from member_notice where network_name = '古い'".query[Int].unique.transact(e.xa)
       _ = assertEquals(left, 0)
     } yield ()
   }

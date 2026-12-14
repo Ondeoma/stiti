@@ -75,18 +75,23 @@ def remove(s: State, props: Props): Unit = s.detail.v.foreach { d =>
   }
 }
 
+/**
+ * だれがいるかを探る手段にならないよう、サーバーは加えられなかったときも成功を返す.
+ * 加えたかどうかは、読み直したメンバーの一覧にその人がいるかで見分ける（一覧に出るのは、実際に加えられた人だけ）.
+ */
 def addMember(s: State, props: Props): Unit = {
   val who = s.member.v.trim
-  val already = members(s).v.find(_.user.email.exists(_.equalsIgnoreCase(who)))
-  Api.addMember(props.networkId, MemberReq(who, s.memberRole.v)).onComplete {
-    case Success(_) =>
-      s.member := ""
-      Toasts.show(already.fold("メンバーに加えました")(m => s"${m.user.name} さんはすでにメンバーなので、役割を「${NetRole.label(s.memberRole.v)}」にしました"))
-      load(s, props)
-    // STITI-2006（その人が見つからない）. エラーの応答は文言だけが届くので、文言で見分ける
-    case Failure(x) if x.getMessage.contains("stiti を使える人") =>
-      Toasts.show("この人が見つかりませんでした。メールアドレスが合っているか、sruru でこの人が stiti を使えるようになっているかを確かめてください。", error = true)
-    case Failure(x) => Toasts.error(x)
+  def find(ms: List[MemberDto]) = ms.find(m => m.user.email.exists(_.equalsIgnoreCase(who)) || m.user.id.toString == who)
+  val already = find(members(s).v)
+  Toasts.report(Api.addMember(props.networkId, MemberReq(who, s.memberRole.v)).flatMap(_ => Api.network(props.networkId))) { d =>
+    s.detail := Some(d)
+    s.member := ""
+    (already, find(d.members)) match {
+      case (Some(m), _) => Toasts.show(s"${m.user.name} さんはすでにメンバーなので、役割を「${NetRole.label(s.memberRole.v)}」にしました")
+      case (None, Some(m)) => Toasts.show(s"${m.user.name} さんをメンバーに加えました")
+      case (None, None) =>
+        Toasts.show("メンバーに加えられませんでした。メールアドレスが合っているか、sruru でこの人が stiti を使えるようになっているかを確かめてください。", error = true)
+    }
   }
 }
 
@@ -175,7 +180,7 @@ def changeAddress(s: State, props: Props, d: NetDeviceDto): Unit =
           <select v-model="s.memberRole" aria-label="加える人の役割"><option v-for="r in NetRole.all" :value="r">{{ NetRole.label(r) }}</option></select>
           <button type="submit" class="small">加える</button>
         </form>
-        <p v-if="owner(s)" class="muted small">sruru で stiti を使える人を、メールアドレスで加えられます（まだログインしたことのない人も加えられます）。メンバーは自分の端末をネットワークに入れられます。管理者はメンバー・端末・仮想 IP・設定を変えられます。</p>
+        <p v-if="owner(s)" class="muted small">sruru で stiti を使える人を、メールアドレスで加えられます（まだログインしたことのない人も加えられます。加えた人には画面で知らせます）。メンバーは自分の端末をネットワークに入れられます。管理者はメンバー・端末・仮想 IP・設定を変えられます。</p>
       </section>
       <section v-if="owner(s)" class="panel">
         <h2>設定</h2>

@@ -113,7 +113,15 @@ object Main extends IOApp.Simple {
                users,
                sess,
                cfg.api,
-               new NetworkRoutes(networks, devices, users, bus, new IdpDirectory(http, cfg.oidc), sess).routes <+>
+               new NetworkRoutes(
+                 networks,
+                 devices,
+                 users,
+                 bus,
+                 new IdpDirectory(http, cfg.oidc),
+                 sess,
+                 sbirds.http.RateLimit.counter(cfg.api.rateLimit.perNode(cfg.api.memberAddPerMinute))
+               ).routes <+>
                  new DeviceRoutes(devices, networks, auth, bus, sess, cfg.api).routes <+>
                  new AdminRoutes(users, devices, bus, sess, cfg.api).routes
              ) <+> web.getOrElse(HttpRoutes.empty[IO])
