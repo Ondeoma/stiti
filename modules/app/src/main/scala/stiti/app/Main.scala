@@ -70,8 +70,8 @@ object Main extends IOApp.Simple {
               s"[stiti] WARNING: OIDC の discovery に失敗しました（${e.getMessage}）。ログインのときにもう一度試します"
             )
         }))
-        // Netmap の変更は、つないでいるノードすべてに配る（PostgreSQL の LISTEN/NOTIFY）
-        bus <- NetmapBus.pg(new PgBus(cfg.db, xa, ErrorCode.NetmapHandlerFailed, ErrorCode.NetmapListenFailed))
+        // 相手の一覧の変更は、つないでいるノードすべてに配る（PostgreSQL の LISTEN/NOTIFY）
+        bus <- PeerMapBus.pg(new PgBus(cfg.db, xa, ErrorCode.PeerMapHandlerFailed, ErrorCode.PeerMapListenFailed))
         control <- Resource.eval(ControlRoutes.create(devices, auth, bus, cfg.api))
         // 複数台の構成では、中継どうしでつなぐ（ほかのノードにつないでいる端末へも運ぶ）
         cluster = cfg.cluster.map(c =>
@@ -167,7 +167,7 @@ object Main extends IOApp.Simple {
     } yield ()
 
   /** つながっていないのに online のままの端末（ノードが落ちたときなど）を、30 秒ごとにオフラインにする（複数台の構成では1ノードだけが動く）. */
-  private def offlineLoop(devices: DeviceStore, bus: NetmapBus, lock: JobLock): IO[Unit] =
+  private def offlineLoop(devices: DeviceStore, bus: PeerMapBus, lock: JobLock): IO[Unit] =
     Periodic.run(30.seconds, 30.seconds, ErrorCode.OfflineSweepFailed)(
       lock.exclusive("offline", 25.seconds)(devices.sweepOffline.flatMap(bus.publish))
     ).void

@@ -10,20 +10,20 @@ import cats.syntax.all.*
 import scodec.bits.ByteVector
 import sbirds.http.Errors
 import sbirds.observe.Log
-import stiti.core.{ErrorCode, NodeKey, Relay}
+import stiti.core.{DeviceKey, ErrorCode, Relay}
 import stiti.db.*
 
 import java.util.UUID
 import scala.concurrent.duration.*
 
 /**
- * 中継（/relay）. 直接つながらない端末どうしの WireGuard のパケット（暗号化済み）を、ノード鍵を宛先にして運ぶ.
+ * 中継（/relay）. 直接つながらない端末どうしの WireGuard のパケット（暗号化済み）を、端末の鍵を宛先にして運ぶ.
  * 中身は読まない・残さない. 送れるのは同じネットワークの端末どうしだけ.
  * rate は端末ごとに送れる量（バイト/秒）. mesh があれば、ほかのノードにつないでいる端末へも運ぶ（RelayMesh）.
  */
 final class RelayRoutes private (devices: DeviceStore,
                                  auth: DeviceAuth,
-                                 bus: NetmapBus,
+                                 bus: PeerMapBus,
                                  conns: Connections[String, Array[Byte]],
                                  rate: Long,
                                  mesh: Option[RelayMesh])
@@ -39,7 +39,7 @@ final class RelayRoutes private (devices: DeviceStore,
   private def getRelay(req: Request[IO], wsb: WebSocketBuilder[IO]): IO[Response[IO]] =
     auth.fromRequest(req).flatMap {
       case Some(dev) =>
-        NodeKey.parse(dev.nodeKey) match {
+        DeviceKey.parse(dev.deviceKey) match {
           case Left(_) => Errors.respond(ErrorCode.DeviceTokenInvalid)
           case Right(raw) =>
             for {
@@ -58,14 +58,16 @@ final class RelayRoutes private (devices: DeviceStore,
                    allowed: Ref[IO, Set[String]],
                    lastIn: Ref[IO, FiniteDuration]): Stream[IO, WebSocketFrame] = {
     // つないだ・切れたことは、ほかのノードの中継にも知らせる（切れたのが今の接続のときだけ）
-    val register = conns.register(dev.nodeKey, out, None) <* mesh.traverse_(_.announce(raw, present = true))
+    val register = conns.register(dev.deviceKey, out, None) <* mesh.traverse_(_.announce(raw, present = true))
     val unregister = (id: UUID) =>
-      conns.unregister(dev.nodeKey, id).flatMap(cur => IO.whenA(cur)(mesh.traverse_(_.announce(raw, present = false))))
+      conns.unregister(dev.deviceKey, id).flatMap(cur =>
+        IO.whenA(cur)(mesh.traverse_(_.announce(raw, present = false)))
+      )
     // 同じネットワークの相手が変わったら、送ってよい相手を読み直す. 端末が消された・鍵が替わった・持ち主が使えなくなったら切る.
     // 変更の知らせ（NOTIFY）を取りこぼしても古い相手に送り続けないよう、RecheckEvery ごとにも読み直す
     val updates = bus.changes(dev.id).merge(Stream.awakeEvery[IO](RelayRoutes.RecheckEvery).void).evalMap(_ =>
       devices.row(dev.id).flatMap {
-        case Some(r) if r.nodeKey == dev.nodeKey => devices.peerKeys(dev.id).flatMap(allowed.set)
+        case Some(r) if r.deviceKey == dev.deviceKey => devices.peerKeys(dev.id).flatMap(allowed.set)
         case _ => out.close(None)
       }.handleErrorWith(e => Log.report(ErrorCode.Unexpected, s"relay peers for ${dev.id}: ${e.getMessage}", e))
     )
@@ -87,7 +89,7 @@ final class RelayRoutes private (devices: DeviceStore,
           (Relay.decode(data.toArray) match {
             // 中身が空の SEND は運ばない（量の制限をすり抜けて、相手に RECV を作らせ続けられないように）
             case Some(f) if f.kind == Relay.Send && f.payload.nonEmpty =>
-              val dst = NodeKey.encode(f.key)
+              val dst = DeviceKey.encode(f.key)
               allowed.get.flatMap { ok =>
                 // 送ってよくない相手・送りすぎの分は黙って捨てる（中継は経路の保険で、届くことを約束しない）
                 // 量はフレーム全体（宛先の鍵を含む）で数える
@@ -119,7 +121,7 @@ object RelayRoutes {
 
   def create(devices: DeviceStore,
              auth: DeviceAuth,
-             bus: NetmapBus,
+             bus: PeerMapBus,
              rate: Long = DefaultRate,
              mesh: Option[RelayMesh] = None): IO[RelayRoutes] =
     mesh.fold(Connections.create[String, Array[Byte]])(m => IO.pure(m.local))

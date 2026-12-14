@@ -1,6 +1,6 @@
-//! 中継（`/relay`）のバイナリのフレーム: `[種類 1 バイト][相手のノード鍵 32 バイト][中身]`.
+//! 中継（`/relay`）のバイナリのフレーム: `[種類 1 バイト][相手の端末の鍵 32 バイト][中身]`.
 
-use crate::key::NodeKey;
+use crate::key::DeviceKey;
 
 /// 1 フレームの中身の上限
 pub const MAX_PAYLOAD: usize = 2048;
@@ -34,7 +34,7 @@ impl FrameKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub kind: FrameKind,
-    pub key: NodeKey,
+    pub key: DeviceKey,
     pub payload: Vec<u8>,
 }
 
@@ -58,7 +58,7 @@ impl std::fmt::Display for FrameError {
 impl std::error::Error for FrameError {}
 
 impl Frame {
-    pub fn send(key: NodeKey, payload: Vec<u8>) -> Frame {
+    pub fn send(key: DeviceKey, payload: Vec<u8>) -> Frame {
         Frame { kind: FrameKind::Send, key, payload }
     }
 
@@ -77,7 +77,7 @@ impl Frame {
 }
 
 /// フレームを作る（中身を 1 回だけ写す）
-pub fn encode(kind: FrameKind, key: &NodeKey, payload: &[u8]) -> Result<Vec<u8>, FrameError> {
+pub fn encode(kind: FrameKind, key: &DeviceKey, payload: &[u8]) -> Result<Vec<u8>, FrameError> {
     if payload.len() > MAX_PAYLOAD {
         return Err(FrameError::TooLarge(payload.len()));
     }
@@ -89,7 +89,7 @@ pub fn encode(kind: FrameKind, key: &NodeKey, payload: &[u8]) -> Result<Vec<u8>,
 }
 
 /// フレームを読む（中身は写さずに借りる）
-pub fn parse(b: &[u8]) -> Result<(FrameKind, NodeKey, &[u8]), FrameError> {
+pub fn parse(b: &[u8]) -> Result<(FrameKind, DeviceKey, &[u8]), FrameError> {
     if b.len() < HEADER_LEN {
         return Err(FrameError::TooShort);
     }
@@ -98,7 +98,7 @@ pub fn parse(b: &[u8]) -> Result<(FrameKind, NodeKey, &[u8]), FrameError> {
     if payload.len() > MAX_PAYLOAD {
         return Err(FrameError::TooLarge(payload.len()));
     }
-    let key: NodeKey = b[1..HEADER_LEN].try_into().expect("32 バイト");
+    let key: DeviceKey = b[1..HEADER_LEN].try_into().expect("32 バイト");
     Ok((kind, key, payload))
 }
 

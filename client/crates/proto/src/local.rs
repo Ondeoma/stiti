@@ -23,9 +23,9 @@ pub enum Request {
     Down,
     /// ネットワークごとに使う・使わない
     Network { server: String, id: String, enabled: bool },
-    /// ノード鍵を取り替える
+    /// 端末の鍵を取り替える
     RotateKey { server: String },
-    /// ノード鍵を自動で取り替える間隔（日. None で取り替えない）
+    /// 端末の鍵を自動で取り替える間隔（日. None で取り替えない）
     AutoRotate { days: Option<u32> },
     /// 受け入れる仮想のネットワークの範囲を足す（既定の 100.64.0.0/10 のほかに）. `server` がなければ全体. 空で戻す
     AllowCidrs {
@@ -87,7 +87,7 @@ pub struct Status {
     /// 全体が有効か（up / down）
     pub up: bool,
     pub version: String,
-    /// ノード鍵を自動で取り替える間隔（日. なければ取り替えない）
+    /// 端末の鍵を自動で取り替える間隔（日. なければ取り替えない）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_rotate_days: Option<u32>,
     /// 全体で足した、受け入れる仮想のネットワークの範囲（既定の 100.64.0.0/10 のほか）
@@ -128,10 +128,10 @@ pub struct ServerStatus {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
-    /// ノード鍵の公開鍵（base64）. 秘密鍵は出さない
-    #[serde(default)]
-    pub node_key: String,
-    /// ノード鍵を作った時刻（UNIX 秒）
+    /// 端末の鍵の公開鍵（base64）. 秘密鍵は出さない
+    #[serde(default, rename = "nodeKey")]
+    pub device_key: String,
+    /// 端末の鍵を作った時刻（UNIX 秒）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_created_at: Option<u64>,
     /// 自分（端末の名前・ユーザー）
@@ -223,6 +223,17 @@ pub struct PeerStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_status_keeps_wire_names() {
+        // 画面・CLI が読む項目名（`nodeKey`）は変えない
+        let s = ServerStatus { device_key: "k".into(), ..Default::default() };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["nodeKey"], "k");
+        assert!(v.get("deviceKey").is_none());
+        let back: ServerStatus = serde_json::from_value(v).unwrap();
+        assert_eq!(back.device_key, "k");
+    }
 
     #[test]
     fn requests_from_design() {

@@ -4,7 +4,7 @@
 //! - [`relay`] 中継（`/relay`）のバイナリのフレーム
 //! - [`stun`] STUN の Binding Request の作成と Binding Success の解析
 //! - [`local`] デーモンのローカルの API の要求・応答
-//! - [`key`] ノード鍵（WireGuard の X25519）
+//! - [`key`] 端末の鍵（WireGuard の X25519）
 //! - [`cidr`] IPv4 の CIDR
 //! - [`urls`] サーバーの URL・承認の URL・中継の URL を確かめる
 

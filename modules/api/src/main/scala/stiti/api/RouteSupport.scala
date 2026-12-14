@@ -56,8 +56,8 @@ trait RouteSupport extends RouteHelpers {
       }
   }
 
-  /** 変更の結果: Left ならそのエラー、Right なら Netmap を配り直して 204. */
-  protected def published(bus: NetmapBus)(r: IO[Either[ErrorCode, List[java.util.UUID]]]): IO[Response[IO]] =
+  /** 変更の結果: Left ならそのエラー、Right なら相手の一覧を配り直して 204. */
+  protected def published(bus: PeerMapBus)(r: IO[Either[ErrorCode, List[java.util.UUID]]]): IO[Response[IO]] =
     r.flatMap(_.fold(err(_), ids => bus.publish(ids) *> NoContent()))
 
   /** 結果が Right なら f、Left なら 400. */

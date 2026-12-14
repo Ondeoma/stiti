@@ -2,9 +2,9 @@
 //! 登録（login）は `login.rs`、鍵の取り替えは `rotate.rs`.
 
 use crate::api;
+use crate::cidr_policy;
 use crate::claims::Claims;
 use crate::login::Pending;
-use crate::netcheck;
 use crate::server::{self, ServerCmd, ServerCtx, ServerEvent};
 use crate::state::{ServerEntry, State};
 use crate::util::{AbortOnDrop, lock};
@@ -261,7 +261,7 @@ impl Daemon {
     async fn set_allowed(&self, server: Option<&str>, cidrs: Vec<String>) -> Result<()> {
         let mut list = Vec::new();
         for c in &cidrs {
-            list.push(netcheck::parse_allowed(c).map_err(|e| anyhow!(e))?.to_string());
+            list.push(cidr_policy::parse_allowed(c).map_err(|e| anyhow!(e))?.to_string());
         }
         let url = server.map(urls::normalize);
         let targets: Vec<(String, Vec<String>, Vec<String>)> = self
@@ -325,7 +325,7 @@ impl Inner {
         s.name = e.name.clone();
         s.allow_insecure_http = e.allow_insecure_http;
         s.allowed_cidrs = e.allowed_cidrs.clone();
-        s.node_key = key::public_b64(&e.private_key).unwrap_or_default();
+        s.device_key = key::public_b64(&e.private_key).unwrap_or_default();
         s.key_created_at = e.key_created_at;
         if s.device_id.is_none() {
             s.device_id = Some(e.device_id.clone());

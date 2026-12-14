@@ -79,10 +79,10 @@ object Cidr {
 }
 
 /** WireGuard の公開鍵（base64 の 32 バイト）. */
-object NodeKey {
+object DeviceKey {
   def parse(s: String): Either[String, Array[Byte]] =
     scala.util.Try(Base64.getDecoder.decode(s.trim)).toOption.filter(_.length == 32)
-      .toRight("nodeKey は WireGuard の公開鍵（base64 の 32 バイト）にしてください")
+      .toRight("nodeKey（端末の鍵）は WireGuard の公開鍵（base64 の 32 バイト）にしてください")
 
   def encode(b: Array[Byte]): String = Base64.getEncoder.encodeToString(b)
 

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use stiti_proto::key::{self, NodeKey};
+use stiti_proto::key::{self, DeviceKey};
 use stiti_proto::local::Route;
 use stiti_proto::relay::{self, FrameKind};
 use stiti_proto::stun;
@@ -57,7 +57,7 @@ impl Default for PathTimers {
 }
 
 pub struct DeviceConfig {
-    /// ノード鍵の秘密鍵（この構造体の外に出さない）
+    /// 端末の鍵の秘密鍵（この構造体の外に出さない）
     pub private_key: StaticSecret,
     pub timers: PathTimers,
     /// WireGuard の persistent keepalive（秒）. 直接の経路を保つため `direct_timeout` より短くする
@@ -77,7 +77,7 @@ pub struct NetworkConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerConfig {
-    pub key: NodeKey,
+    pub key: DeviceKey,
     /// 相手の仮想 IP（このネットワークの中）
     pub address: Ipv4Addr,
     /// 相手の直接のエンドポイント
@@ -87,7 +87,7 @@ pub struct PeerConfig {
 /// 相手の状態（status 用）
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerStat {
-    pub key: NodeKey,
+    pub key: DeviceKey,
     pub route: Route,
     pub endpoint: Option<SocketAddr>,
     pub handshake_secs: Option<u64>,
@@ -106,7 +106,7 @@ enum Cmd {
 #[derive(Clone)]
 pub struct Device {
     cmd: mpsc::Sender<Cmd>,
-    relay_in: mpsc::Sender<(NodeKey, Vec<u8>)>,
+    relay_in: mpsc::Sender<(DeviceKey, Vec<u8>)>,
     local: SocketAddr,
 }
 
@@ -149,7 +149,7 @@ impl Device {
     }
 
     /// 中継から届いたパケットを渡す（いっぱいなら捨てる）
-    pub fn relay_input(&self, from: NodeKey, pkt: Vec<u8>) {
+    pub fn relay_input(&self, from: DeviceKey, pkt: Vec<u8>) {
         let _ = self.relay_in.try_send((from, pkt));
     }
 
@@ -162,7 +162,7 @@ impl Device {
         rx.await.unwrap_or_default()
     }
 
-    /// ノード鍵を取り替える. UDP のソケット（ポート）と TUN はそのまま使い、相手とのセッションは張り直す
+    /// 端末の鍵を取り替える. UDP のソケット（ポート）と TUN はそのまま使い、相手とのセッションは張り直す
     pub async fn set_private_key(&self, key: StaticSecret) {
         let (tx, rx) = oneshot::channel();
         if self.cmd.send(Cmd::SetPrivateKey(key, tx)).await.is_ok() {
@@ -179,7 +179,7 @@ impl Device {
 }
 
 struct Peer {
-    key: NodeKey,
+    key: DeviceKey,
     tunn: Tunn,
     endpoints: Vec<SocketAddr>,
     /// 直接の経路（最後に直接で受け取ったアドレスと時刻）
@@ -263,7 +263,7 @@ impl Io {
     }
 
     /// 中継で送る（中継が詰まっていれば捨てる. WireGuard が送り直す）
-    fn relay(&self, to: &NodeKey, pkt: &[u8]) {
+    fn relay(&self, to: &DeviceKey, pkt: &[u8]) {
         if let Ok(f) = relay::encode(FrameKind::Send, to, pkt) {
             let _ = self.relay_out.try_send(f);
         }
@@ -313,21 +313,21 @@ struct State {
     last_limiter_reset: Instant,
     keepalive: Option<u16>,
     io: Io,
-    peers: HashMap<NodeKey, Peer>,
+    peers: HashMap<DeviceKey, Peer>,
     /// boringtun の index（receiver_idx >> 8）→ 相手
-    by_index: HashMap<u32, NodeKey>,
+    by_index: HashMap<u32, DeviceKey>,
     next_index: u32,
     /// 送るとき: (ネットワーク, 宛先の仮想 IP) → 相手
-    routes: HashMap<(Slot, Ipv4Addr), NodeKey>,
+    routes: HashMap<(Slot, Ipv4Addr), DeviceKey>,
     /// 受けたとき: (相手, 送り元の仮想 IP) → ネットワーク
-    allowed: HashMap<(NodeKey, Ipv4Addr), Slot>,
+    allowed: HashMap<(DeviceKey, Ipv4Addr), Slot>,
     nets: HashMap<Slot, Net>,
     next_slot: Slot,
     stun: HashMap<stun::TxId, oneshot::Sender<SocketAddr>>,
     buf: Vec<u8>,
 }
 
-async fn run(mut s: State, mut cmd_rx: mpsc::Receiver<Cmd>, mut relay_rx: mpsc::Receiver<(NodeKey, Vec<u8>)>) {
+async fn run(mut s: State, mut cmd_rx: mpsc::Receiver<Cmd>, mut relay_rx: mpsc::Receiver<(DeviceKey, Vec<u8>)>) {
     let (tun_tx, mut tun_rx) = mpsc::channel::<(Slot, Vec<u8>)>(1024);
     let mut rbuf = vec![0u8; BUF];
     let mut tick = tokio::time::interval(s.io.timers.tick);
@@ -371,10 +371,10 @@ impl State {
         &mut self,
         nets: &[NetworkConfig],
         tun_tx: &mpsc::Sender<(Slot, Vec<u8>)>,
-    ) -> HashMap<NodeKey, Vec<SocketAddr>> {
+    ) -> HashMap<DeviceKey, Vec<SocketAddr>> {
         // 同じ TUN はそのまま、変わったものは読み直す
         let mut old: HashMap<Arc<str>, (Slot, Net)> = self.nets.drain().map(|(s, n)| (n.id.clone(), (s, n))).collect();
-        let mut wanted: HashMap<NodeKey, Vec<SocketAddr>> = HashMap::new();
+        let mut wanted: HashMap<DeviceKey, Vec<SocketAddr>> = HashMap::new();
         self.routes.clear();
         self.allowed.clear();
         for n in nets {
@@ -424,11 +424,11 @@ impl State {
             p.was_spray = true;
             p.last_probe = now;
         }
-        tracing::info!("ノード鍵を取り替えました: {}", key::short(&self.public.to_bytes()));
+        tracing::info!("端末の鍵を取り替えました: {}", key::short(&self.public.to_bytes()));
     }
 
     /// 相手: いなくなったものは消し、新しいものは作る. 同じ相手の WireGuard のセッションは保つ
-    fn set_peers(&mut self, wanted: HashMap<NodeKey, Vec<SocketAddr>>) {
+    fn set_peers(&mut self, wanted: HashMap<DeviceKey, Vec<SocketAddr>>) {
         self.peers.retain(|k, _| wanted.contains_key(k));
         self.by_index.retain(|_, k| wanted.contains_key(k));
         let now = Instant::now();
@@ -519,7 +519,7 @@ impl State {
     }
 
     /// 相手 `k` から届いた WireGuard のパケットを復号する. `from` は直接のときの送り元（中継なら None）
-    async fn receive(&mut self, k: NodeKey, from: Option<SocketAddr>, data: &[u8]) {
+    async fn receive(&mut self, k: DeviceKey, from: Option<SocketAddr>, data: &[u8]) {
         let State { peers, buf, io, nets, allowed, .. } = self;
         let Some(p) = peers.get_mut(&k) else { return };
         let now = Instant::now();
@@ -646,7 +646,7 @@ impl State {
 
 /// 直接届いたパケットの見分け
 enum Ident {
-    Peer(NodeKey),
+    Peer(DeviceKey),
     /// 多すぎるので cookie を返す
     Reply(Vec<u8>),
     Unknown,

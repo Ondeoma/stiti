@@ -88,7 +88,7 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
         id.picture.filter(p => p.startsWith("https://") || p.startsWith("http://"))
       ).flatMap { u =>
         if u.disabled then loginFailed(req, ErrorCode.UserDisabled)
-        else AuthRoutes.this.loggedIn(u, Some(res.idToken)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
+        else AuthRoutes.this.loggedIn(u, Some(res.sessionClaims)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
       }
     }
   }
@@ -97,11 +97,10 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     err(ErrorCode.LogoutNotFromScreen)
 
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    sessions.revoke(req).flatMap {
-      (idToken, c) =>
-        OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
-          Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
-        }
+    sessions.revoke(req).flatMap { c =>
+      OidcLoginFlow.logoutRedirect(oidc, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
+        Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
+      }
     }
 
   private def postAuthDevLogin(req: Request[IO]): IO[Response[IO]] =
@@ -205,9 +204,9 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     users.find(u.id).flatMap(x => Ok(x.getOrElse(u).me.copy(admin = cfg.admins(u.sub))))
 
   /** セッションを発行する. */
-  private def loggedIn(u: User, idToken: Option[String]): IO[ResponseCookie] =
-    sessions.issue(u, idToken) <*
-      sbirds.observe.Metrics.count("stiti.logins", "via" -> idToken.fold("dev")(_ => "oidc"))
+  private def loggedIn(u: User, claims: Option[String]): IO[ResponseCookie] =
+    sessions.issue(u, claims) <*
+      sbirds.observe.Metrics.count("stiti.logins", "via" -> claims.fold("dev")(_ => "oidc"))
 
   private def page(title: String, msg: String, status: Status): IO[Response[IO]] = {
     val esc = (s: String) => Html.escape(s)

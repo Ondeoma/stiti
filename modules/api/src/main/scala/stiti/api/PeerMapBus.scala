@@ -10,18 +10,20 @@ import java.util.UUID
 import scala.concurrent.duration.*
 
 /**
- * Netmap が変わった端末を、つないでいるノードに知らせる. 受け取った各ノードは、その端末がつないでいれば Netmap を送り直す.
+ * 相手の一覧が変わった端末を、つないでいるノードに知らせる. 受け取った各ノードは、その端末がつないでいれば相手の一覧を送り直す.
  * 複数台のときは PostgreSQL の NOTIFY（stiti_netmap）で配る（200 件ずつに分ける. つなぎ直したときだけ全員に配り直す）.
  * 受け取る側は待たずに印を付けるだけなので、遅い接続があっても配る側は止まらない.
  */
-trait NetmapBus {
+trait PeerMapBus {
   def publish(ids: List[UUID]): IO[Unit]
 
   /** 端末 id に関係する変更の合図（続けて起きたものは 200 ミリ秒まとめて 1 回にする）. */
   def changes(id: UUID): Stream[IO, Unit]
 }
 
-object NetmapBus {
+object PeerMapBus {
+
+  /** チャネルの名前は、入れ替えの途中で新旧のノードが混ざっても届くように変えない. */
   val Channel = "stiti_netmap"
 
   /** 受け取る側の一覧（端末の ID → その端末の接続の合図）. deliver は合図（大きさ 1 の、あふれたら捨てる列）に置くだけ. */
@@ -45,18 +47,18 @@ object NetmapBus {
   private def hub: IO[Hub] = Ref.of[IO, Map[UUID, Map[UUID, Queue[IO, Unit]]]](Map.empty).map(new Hub(_))
 
   /** 1 台だけで動かすとき・テスト用（プロセスの中だけ）. */
-  def local: IO[NetmapBus] = hub.map { h =>
-    new NetmapBus {
+  def local: IO[PeerMapBus] = hub.map { h =>
+    new PeerMapBus {
       def publish(ids: List[UUID]): IO[Unit] = IO.whenA(ids.nonEmpty)(h.deliver(Some(ids.toSet)))
       def changes(id: UUID): Stream[IO, Unit] = h.changes(id)
     }
   }
 
   /** PostgreSQL の LISTEN/NOTIFY で配る. つなぎ直したときは、取りこぼしに備えて全員に送り直す. */
-  def pg(bus: PgBus): Resource[IO, NetmapBus] =
+  def pg(bus: PgBus): Resource[IO, PeerMapBus] =
     Resource.eval(hub).flatMap { h =>
       val listen = bus.subscribe(List(Channel), h.deliver(None))((_, payload) => h.deliver(decode(payload)))
-      listen.background.as(new NetmapBus {
+      listen.background.as(new PeerMapBus {
         // ペイロードの上限（8000 バイト）に収まるよう、200 件ずつに分けて知らせる
         def publish(ids: List[UUID]): IO[Unit] =
           ids.distinct.grouped(200).toList.traverse_(g => bus.publish(Channel, encode(g)))

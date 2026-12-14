@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use stiti_proto::key::{self, NodeKey};
+use stiti_proto::key::{self, DeviceKey};
 use stiti_proto::local::Route;
 use stiti_proto::relay::{self, FrameKind};
 use stiti_wg::{ChannelTunOs, Device, DeviceConfig, NetworkConfig, PathTimers, PeerConfig, channel_tun};
@@ -29,14 +29,14 @@ fn fast_timers() -> PathTimers {
 /// 偽の中継. `enabled` が false の間は捨てる
 #[derive(Clone, Default)]
 struct FakeRelay {
-    devices: Arc<Mutex<HashMap<NodeKey, Device>>>,
+    devices: Arc<Mutex<HashMap<DeviceKey, Device>>>,
     enabled: Arc<AtomicBool>,
     count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl FakeRelay {
     /// 端末 `me` の中継の出口を作る（SEND のフレームを読み、相手に RECV として渡す）
-    fn out(&self, me: NodeKey) -> mpsc::Sender<Vec<u8>> {
+    fn out(&self, me: DeviceKey) -> mpsc::Sender<Vec<u8>> {
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(256);
         let r = self.clone();
         tokio::spawn(async move {
@@ -88,7 +88,7 @@ async fn proxy(a: SocketAddr, b: SocketAddr, open: bool) -> Proxy {
 }
 
 struct Node {
-    key: NodeKey,
+    key: DeviceKey,
     dev: Device,
     os: ChannelTunOs,
     tun: Arc<stiti_wg::ChannelTun>,
@@ -105,13 +105,13 @@ async fn node(seed: u8, relay: &FakeRelay) -> Node {
     Node { key: k, dev, os, tun: Arc::new(tun) }
 }
 
-async fn configure(n: &Node, peer: NodeKey, peer_ip: Ipv4Addr, endpoints: Vec<SocketAddr>) {
+async fn configure(n: &Node, peer: DeviceKey, peer_ip: Ipv4Addr, endpoints: Vec<SocketAddr>) {
     // 自分の仮想 IP は、相手の逆（A ↔ B）
     let me = if peer_ip == A_IP { B_IP } else { A_IP };
     configure_as(n, me, peer, peer_ip, endpoints).await;
 }
 
-async fn configure_as(n: &Node, me: Ipv4Addr, peer: NodeKey, peer_ip: Ipv4Addr, endpoints: Vec<SocketAddr>) {
+async fn configure_as(n: &Node, me: Ipv4Addr, peer: DeviceKey, peer_ip: Ipv4Addr, endpoints: Vec<SocketAddr>) {
     let net = NetworkConfig {
         id: "n1".into(),
         tun: n.tun.clone(),
@@ -146,11 +146,11 @@ async fn ping(from: &Node, to: &mut Node, src: Ipv4Addr, dst: Ipv4Addr, body: &[
     }
 }
 
-async fn route(n: &Node, peer: NodeKey) -> Route {
+async fn route(n: &Node, peer: DeviceKey) -> Route {
     n.dev.peers().await.into_iter().find(|p| p.key == peer).map(|p| p.route).unwrap_or_default()
 }
 
-async fn wait_route(n: &Node, peer: NodeKey, want: Route, wait: Duration) -> bool {
+async fn wait_route(n: &Node, peer: DeviceKey, want: Route, wait: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + wait;
     while tokio::time::Instant::now() < deadline {
         if route(n, peer).await == want {
@@ -262,7 +262,7 @@ async fn same_peer_in_two_networks() {
     let (a_tun2, b_tun2) = (Arc::new(a_tun2), Arc::new(b_tun2));
     let nets = |tuns: (Arc<stiti_wg::ChannelTun>, Arc<stiti_wg::ChannelTun>),
                 me: (Ipv4Addr, Ipv4Addr),
-                peer: NodeKey,
+                peer: DeviceKey,
                 ips: (Ipv4Addr, Ipv4Addr),
                 ep| {
         let p = |address| vec![PeerConfig { key: peer, address, endpoints: vec![ep] }];
@@ -305,7 +305,7 @@ async fn rotate_key_keeps_udp_port() {
     a.dev.set_private_key(secret).await;
     relay.devices.lock().unwrap().insert(new_key, a.dev.clone());
     a.key = new_key;
-    // 相手は Netmap で新しい鍵を受け取る
+    // 相手は、届いた相手の一覧で新しい鍵を受け取る
     configure(&b, a.key, A_IP, vec![a.dev.local_addr()]).await;
 
     assert_eq!(a.dev.local_addr(), port, "ポートが変わった");

@@ -1,8 +1,8 @@
 //! サーバー 1 つ分の動き: コントロールの WebSocket・STUN・中継・ネットワークごとの TUN・WireGuard.
 
+use crate::cidr_policy::{self, Policy};
 use crate::claims::{Claim, Claims};
 use crate::endpoints::{self, MAX_STUN};
-use crate::netcheck::{self, Policy};
 use crate::relay::{self, RelayRx};
 use crate::state::ServerEntry;
 use crate::tunnel::{self, OsTun};
@@ -14,8 +14,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use stiti_proto::cidr::Cidr;
-use stiti_proto::control::{ClientMessage, Netmap, Network, Peer, ServerMessage};
-use stiti_proto::key::{self, NodeKey};
+use stiti_proto::control::{ClientMessage, Network, Peer, PeerMap, ServerMessage};
+use stiti_proto::key::{self, DeviceKey};
 use stiti_proto::local::{NetworkStatus, PeerStatus, Route, ServerState, ServerStatus};
 use stiti_proto::urls;
 use stiti_wg::{Device, DeviceConfig, NetworkConfig, PathTimers, PeerConfig, PeerStat};
@@ -43,7 +43,7 @@ const KEY_MISMATCH: &str = "STITI-4001";
 pub enum ServerCmd {
     /// ネットワークを使う・使わない
     SetEnabled(String, bool),
-    /// ノード鍵を取り替えた（新しい鍵の登録）. ソケットと TUN はそのままで、鍵を替えてつなぎ直す
+    /// 端末の鍵を取り替えた（新しい鍵の登録）. ソケットと TUN はそのままで、鍵を替えてつなぎ直す
     Rekey(Box<ServerEntry>),
     /// 取り替えの途中の鍵（STITI-4001 のときに試す）
     SetPendingKey(Option<String>),
@@ -125,10 +125,10 @@ struct Runtime {
     relay: Option<(String, AbortOnDrop)>,
     /// 使っているネットワークの TUN と、WireGuard に渡した設定
     nets: HashMap<String, (Arc<OsTun>, NetworkConfig)>,
-    netmap: Option<Netmap>,
+    peer_map: Option<PeerMap>,
     /// 最後にサーバーに送ったエンドポイント（つなぎ直したら送り直す）
     sent_endpoints: Option<Vec<String>>,
-    stats: HashMap<NodeKey, PeerStat>,
+    stats: HashMap<DeviceKey, PeerStat>,
     /// 解決したアドレス（host:port → 時刻, アドレス）
     resolved: HashMap<String, (Instant, Vec<Ipv4Addr>)>,
     /// 待たずにコントロールをつなぎ直す（鍵を替えた）
@@ -144,7 +144,7 @@ pub async fn run(ctx: ServerCtx, mut cmd_rx: mpsc::Receiver<ServerCmd>) {
         return;
     }
     let Some(secret) = key::secret_from_b64(&ctx.entry.private_key) else {
-        ctx.fail("状態ファイルのノード鍵が正しくありません".into());
+        ctx.fail("状態ファイルの端末の鍵が正しくありません".into());
         return;
     };
     let public = key::encode(&key::public_of(&secret));
@@ -166,7 +166,7 @@ pub async fn run(ctx: ServerCtx, mut cmd_rx: mpsc::Receiver<ServerCmd>) {
         relay_rx,
         relay: None,
         nets: HashMap::new(),
-        netmap: None,
+        peer_map: None,
         sent_endpoints: None,
         stats: HashMap::new(),
         resolved: HashMap::new(),
@@ -244,7 +244,7 @@ impl Runtime {
 
     /// コントロールの接続 1 本分
     async fn session(&mut self, mut w: ws::Ws, cmd_rx: &mut mpsc::Receiver<ServerCmd>) -> End {
-        let hello = ClientMessage::Hello { version: stiti_proto::VERSION.into(), node_key: self.public.clone() };
+        let hello = ClientMessage::Hello { version: stiti_proto::VERSION.into(), device_key: self.public.clone() };
         if let Err(e) = send(&mut w, &hello).await {
             return End::of(format!("hello を送れません: {e}"));
         }
@@ -280,7 +280,7 @@ impl Runtime {
                 Ok(()) = self.claims_rx.changed() => self.reconcile().await,
                 c = cmd_rx.recv() => match c {
                     Some(c) => if self.on_cmd(c).await {
-                        return End::of("ノード鍵を取り替えたので、つなぎ直します");
+                        return End::of("端末の鍵を取り替えたので、つなぎ直します");
                     },
                     None => return End::of("止めました"),
                 },
@@ -318,10 +318,10 @@ impl Runtime {
     ) -> Result<(), End> {
         match m {
             Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMessage>(t.as_str()) {
-                Ok(ServerMessage::Netmap(n)) => {
+                Ok(ServerMessage::PeerMap(n)) => {
                     self.key_accepted();
                     let stun_changed = self.stun_servers() != stun_of(&n);
-                    self.netmap = Some(n);
+                    self.peer_map = Some(n);
                     self.reconcile().await;
                     if stun_changed {
                         self.spawn_discover(ep_tx);
@@ -331,7 +331,7 @@ impl Runtime {
                 Ok(ServerMessage::Pong) => Ok(()),
                 Ok(ServerMessage::Error { code, message }) if code == KEY_MISMATCH => Err(End {
                     reason: format!(
-                        "ノード鍵がサーバーの記録と違います（{code}）. stiti login でログインし直してください: {message}"
+                        "端末の鍵がサーバーの記録と違います（{code}）. stiti login でログインし直してください: {message}"
                     ),
                     key_mismatch: true,
                 }),
@@ -353,7 +353,7 @@ impl Runtime {
         }
     }
 
-    /// Netmap が届いた = 今の鍵が受け入れられた. pending の鍵で試していたなら、それを正式にする
+    /// 相手の一覧が届いた = 今の鍵が受け入れられた. pending の鍵で試していたなら、それを正式にする
     fn key_accepted(&mut self) {
         if self.trying_pending.take().is_some() {
             tracing::info!("{}: 取り替えの途中の鍵が使えました", self.ctx.entry.url);
@@ -408,20 +408,20 @@ impl Runtime {
     /// 鍵を替える. WireGuard は同じソケットのまま鍵を替え、中継は新しい鍵でつなぎ直す
     async fn use_key(&mut self, entry: ServerEntry) {
         let Some(secret) = key::secret_from_b64(&entry.private_key) else {
-            tracing::error!("{}: ノード鍵が読めません", entry.url);
+            tracing::error!("{}: 端末の鍵が読めません", entry.url);
             return;
         };
         self.public = key::encode(&key::public_of(&secret));
         self.dev.set_private_key(secret).await;
         self.ctx.entry = entry;
-        // 中継は鍵が変わると切られるので、次の Netmap でつなぎ直す
+        // 中継は鍵が変わると切られるので、次の相手の一覧でつなぎ直す
         self.relay = None;
         let public = self.public.clone();
-        self.ctx.set(|s| s.node_key = public);
+        self.ctx.set(|s| s.device_key = public);
     }
 
     fn stun_servers(&self) -> Vec<String> {
-        self.netmap.as_ref().map(stun_of).unwrap_or_default()
+        self.peer_map.as_ref().map(stun_of).unwrap_or_default()
     }
 
     /// エンドポイント（STUN で調べた外のアドレスと、手元のインターフェースのアドレス）を調べる
@@ -438,12 +438,12 @@ impl Runtime {
         });
     }
 
-    /// Netmap とネットワークの使う・使わないから、中継・TUN・WireGuard の設定をそろえる
+    /// 相手の一覧とネットワークの使う・使わないから、中継・TUN・WireGuard の設定をそろえる
     async fn reconcile(&mut self) {
-        let Some(nm) = self.netmap.take() else { return };
-        self.update_relay(&nm);
-        let policy = self.policy(&nm).await;
-        let (wants, mut statuses) = self.plan(&nm, &policy);
+        let Some(pm) = self.peer_map.take() else { return };
+        self.update_relay(&pm);
+        let policy = self.policy(&pm).await;
+        let (wants, mut statuses) = self.plan(&pm, &policy);
         let url = self.ctx.entry.url.clone();
         let claims: Vec<Claim> = wants
             .iter()
@@ -459,21 +459,21 @@ impl Runtime {
         }
         self.apply(granted, &mut statuses).await;
         self.stats = self.dev.peers().await.into_iter().map(|p| (p.key, p)).collect();
-        fill_peers(&mut statuses, &nm, &self.stats);
+        fill_peers(&mut statuses, &pm, &self.stats);
         self.ctx.set(|s| {
-            if !nm.me.device_id.is_empty() {
-                s.device_id = Some(nm.me.device_id.clone());
+            if !pm.me.device_id.is_empty() {
+                s.device_id = Some(pm.me.device_id.clone());
             }
-            s.device_name = nm.me.name.clone();
-            s.user = nm.me.user.clone();
+            s.device_name = pm.me.name.clone();
+            s.user = pm.me.user.clone();
             s.networks = statuses;
         });
-        self.netmap = Some(nm);
+        self.peer_map = Some(pm);
     }
 
     /// 中継: URL が変わったらつなぎ直す. トークンを送るので、URL は確かめてから使う
-    fn update_relay(&mut self, nm: &Netmap) {
-        let Some(raw) = nm.relay.as_ref().map(|d| d.url.as_str()).filter(|u| !u.is_empty()) else {
+    fn update_relay(&mut self, pm: &PeerMap) {
+        let Some(raw) = pm.relay.as_ref().map(|d| d.url.as_str()).filter(|u| !u.is_empty()) else {
             self.relay = None;
             return;
         };
@@ -496,7 +496,7 @@ impl Runtime {
     }
 
     /// ネットワークを確かめる決まり（受け入れる範囲・手元のネットワーク・つなぐ相手のアドレス）
-    async fn policy(&mut self, nm: &Netmap) -> Policy {
+    async fn policy(&mut self, pm: &PeerMap) -> Policy {
         let mut targets: Vec<(String, String)> = Vec::new();
         let host_port = |u: &str| {
             url::Url::parse(u).ok().and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
@@ -504,10 +504,10 @@ impl Runtime {
         if let Some(h) = host_port(&self.ctx.entry.url) {
             targets.push(("サーバー".into(), h));
         }
-        if let Some(h) = nm.relay.as_ref().and_then(|r| host_port(&r.url)) {
+        if let Some(h) = pm.relay.as_ref().and_then(|r| host_port(&r.url)) {
             targets.push(("中継".into(), h));
         }
-        for s in stun_of(nm).into_iter().take(MAX_STUN) {
+        for s in stun_of(pm).into_iter().take(MAX_STUN) {
             targets.push(("STUN".into(), s));
         }
         let mut guard = Vec::new();
@@ -517,8 +517,8 @@ impl Runtime {
             }
         }
         Policy {
-            allowed: netcheck::allowed(&self.ctx.global_allowed, &self.ctx.entry.allowed_cidrs),
-            local: netcheck::local_networks(&tunnel::our_interfaces()),
+            allowed: cidr_policy::allowed(&self.ctx.global_allowed, &self.ctx.entry.allowed_cidrs),
+            local: cidr_policy::local_networks(&tunnel::our_interfaces()),
             guard,
         }
     }
@@ -544,10 +544,10 @@ impl Runtime {
     }
 
     /// 使うネットワークを決める（使う・使わない、サーバーから来た CIDR・仮想 IP の確かめ）. すべての status も返す
-    fn plan(&self, nm: &Netmap, policy: &Policy) -> (Vec<Want>, Vec<NetworkStatus>) {
+    fn plan(&self, pm: &PeerMap, policy: &Policy) -> (Vec<Want>, Vec<NetworkStatus>) {
         let mut want = Vec::new();
         let mut statuses = Vec::new();
-        for n in &nm.networks {
+        for n in &pm.networks {
             let enabled = self.ctx.entry.network_enabled(&n.id);
             let mut st = NetworkStatus {
                 id: n.id.clone(),
@@ -626,9 +626,9 @@ impl Runtime {
     /// 通信量だけの変化は status の要求で読まれる
     async fn refresh_stats(&mut self) {
         self.stats = self.dev.peers().await.into_iter().map(|p| (p.key, p)).collect();
-        let Some(nm) = &self.netmap else { return };
+        let Some(pm) = &self.peer_map else { return };
         let mut next = lock(&self.ctx.status).networks.clone();
-        fill_peers(&mut next, nm, &self.stats);
+        fill_peers(&mut next, pm, &self.stats);
         let changed = {
             let mut s = lock(&self.ctx.status);
             let changed = !same_routes(&s.networks, &next);
@@ -657,10 +657,10 @@ fn set_reason(statuses: &mut [NetworkStatus], id: &str, reason: String) {
     }
 }
 
-/// status の相手の一覧を、Netmap と WireGuard の状態から作る
-fn fill_peers(statuses: &mut [NetworkStatus], nm: &Netmap, stats: &HashMap<NodeKey, PeerStat>) {
+/// status の相手の一覧を、サーバーから届いた相手の一覧と WireGuard の状態から作る
+fn fill_peers(statuses: &mut [NetworkStatus], pm: &PeerMap, stats: &HashMap<DeviceKey, PeerStat>) {
     for st in statuses {
-        if let Some(n) = nm.networks.iter().find(|n| n.id == st.id) {
+        if let Some(n) = pm.networks.iter().find(|n| n.id == st.id) {
             st.peers = n.peers.iter().map(|p| peer_status(p, stats)).collect();
         }
     }
@@ -682,11 +682,11 @@ async fn send(w: &mut ws::Ws, m: &ClientMessage) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn stun_of(n: &Netmap) -> Vec<String> {
+fn stun_of(n: &PeerMap) -> Vec<String> {
     n.relay.as_ref().map(|d| d.stun.iter().take(MAX_STUN).cloned().collect()).unwrap_or_default()
 }
 
-/// Netmap の相手を WireGuard の設定にする. 鍵・アドレスが読めない相手、CIDR の端末のアドレスでないもの、
+/// 相手の一覧にある相手を WireGuard の設定にする. 鍵・アドレスが読めない相手、CIDR の端末のアドレスでないもの、
 /// 自分の仮想 IP と同じもの、同じネットワークの中で仮想 IP が重なるもの（どちらも）は除く.
 /// エンドポイントからは、仮想のネットワークの中（`exclude`）を除く
 fn peer_configs(peers: &[Peer], cidr: Cidr, own: Ipv4Addr, exclude: &[Cidr]) -> Vec<PeerConfig> {
@@ -698,7 +698,7 @@ fn peer_configs(peers: &[Peer], cidr: Cidr, own: Ipv4Addr, exclude: &[Cidr]) -> 
     parsed
         .into_iter()
         .filter_map(|(p, address)| {
-            let key = key::decode(&p.node_key)?;
+            let key = key::decode(&p.device_key)?;
             let why = if !cidr.is_host(address) {
                 Some("CIDR の端末のアドレスでない")
             } else if address == own {
@@ -717,8 +717,8 @@ fn peer_configs(peers: &[Peer], cidr: Cidr, own: Ipv4Addr, exclude: &[Cidr]) -> 
         .collect()
 }
 
-fn peer_status(p: &Peer, stats: &HashMap<NodeKey, PeerStat>) -> PeerStatus {
-    let st = key::decode(&p.node_key).and_then(|k| stats.get(&k));
+fn peer_status(p: &Peer, stats: &HashMap<DeviceKey, PeerStat>) -> PeerStatus {
+    let st = key::decode(&p.device_key).and_then(|k| stats.get(&k));
     PeerStatus {
         device_id: p.device_id.clone(),
         name: p.name.clone(),
@@ -774,12 +774,12 @@ mod tests {
     }
 
     #[test]
-    fn peers_from_netmap_are_checked() {
+    fn peers_from_peer_map_are_checked() {
         let cidr: Cidr = "100.80.1.0/24".parse().unwrap();
         let k = key::encode(&[7; 32]);
         let peer = |addr: &str| Peer {
             device_id: "d".into(),
-            node_key: k.clone(),
+            device_key: k.clone(),
             address: addr.into(),
             endpoints: vec!["198.51.100.7:51820".into(), "127.0.0.1:51820".into()],
             ..Default::default()

@@ -2,7 +2,7 @@
 
 端末どうしを WireGuard のトンネルでつなぎ、仮想の LAN（ネットワーク）を作るメッシュ型の VPN です。sbirds シリーズの 1 つです。
 
-- **サーバー**（`modules/`）: コーディネーション（端末の登録・ネットワーク・仮想 IP・Netmap の配布）、中継（直接つながらないときの保険. TLS の 443 上の WebSocket）、STUN（UDP 3478）。sbirds シリーズと同じ技術（Scala 3.9・http4s・doobie・PostgreSQL・Scalactive）。
+- **サーバー**（`modules/`）: コーディネーション（端末の登録・ネットワーク・仮想 IP・相手の一覧の配布）、中継（直接つながらないときの保険. TLS の 443 上の WebSocket）、STUN（UDP 3478）。sbirds シリーズと同じ技術（Scala 3.9・http4s・doobie・PostgreSQL・Scalactive）。
 - **端末側**（`client/`）: 常駐のデーモン・CLI・画面のアプリ（Rust・Tauri 2）。
 
 設計は [docs/design.md](docs/design.md) にあります。
@@ -38,6 +38,7 @@ scripts/dev-restart.sh
 | `ADMIN_SUBS` | サーバー全体の管理者（IdP の `sub`. カンマ区切り. 開発用のログインは `dev:名前`）。画面の「利用者の管理」で、利用をやめた人を無効にできる（ログイン・API トークン・端末がすぐに使えなくなる） |
 
 - ネットワークのメンバーはメールアドレスで加えます。IdP が sruru なら、sruru で stiti を使える人を、まだ一度もログインしていなくても加えられます（メールアドレスがそのまま一致する人だけ）。
+- 端末があなたの名前で承認されると、次に画面を開いたとき（承認したのとは別のブラウザ・端末でも）「新しい端末が加わりました」と出ます。心当たりがなければ「自分ではない（削除する）」でその場で消せます。知らせは既読にするか、30 日で消えます。
 - sruru で無効にした・アクセスを許すグループから外した・同意を取り消した・削除した人は、stiti でも自動で止まります（セッションを消し、端末の接続を切り、API トークン・端末のトークンを断る）。sruru で戻すと自動で戻ります（端末は登録し直さずにつながる）。sruru のアプリの設定で `user_update_uri` に `https://<stiti>/auth/user-events` を登録してください。取りこぼしに備え、1 日 1 回 sruru と照らし合わせます。
 
 ## 複数台で動かすとき（冗長化）
@@ -53,6 +54,6 @@ scripts/dev-restart.sh
 
 - 端末はどのノードの中継につないでもよく、相手がほかのノードにいれば、中継どうしで運びます。ノードが落ちても、端末はほかのノードにつなぎ直します。
 - 中継どうしの接続は 1 本で両向きに運びます。再起動したノードは起動してすぐにほかのノードへつなぐので、ほかのノードがハートビートで気づいてつなぎ返すのを待たずに運べます。前段のロードバランサーは、止まったノードにつなげなかった要求をほかのノードへ送り直す設定（HAProxy の `option redispatch`）にしてください。
-- Netmap の変更は PostgreSQL の LISTEN/NOTIFY で全ノードに伝わります。PostgreSQL も冗長にしてください（Patroni など）。
+- 相手の一覧の変更は PostgreSQL の LISTEN/NOTIFY で全ノードに伝わります。PostgreSQL も冗長にしてください（Patroni など）。
 - `/relay/mesh`（中継どうしの入口）は、ロードバランサーで外に出さないでください（秘密値で守っていますが、外から使うものではありません）。
 - 試験環境: `scripts/ha-up.sh` で 3 台 + HAProxy + 試験用の端末 2 台を起動し、`scripts/ha-test.sh` でノードを 1 台ずつ止めながら ping を確かめます（`docker compose -f docker-compose.ha.yml down -v` で片付け）。

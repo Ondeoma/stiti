@@ -66,7 +66,7 @@ impl Pending {
 struct Login {
     url: String,
     device_code: String,
-    /// ノード鍵の秘密鍵（base64. 状態ファイルにだけ書く）
+    /// 端末の鍵の秘密鍵（base64. 状態ファイルにだけ書く）
     secret: String,
     allow_insecure_http: bool,
     interval: Duration,
@@ -84,8 +84,8 @@ impl Daemon {
             return Ok(p.response());
         }
         let secret = self.node_secret(&url).await?;
-        let public = key::public_b64(&secret).context("ノード鍵が正しくありません")?;
-        let req = StartRequest { name: util::hostname(), os: util::os_name().into(), node_key: public };
+        let public = key::public_b64(&secret).context("端末の鍵が正しくありません")?;
+        let req = StartRequest { name: util::hostname(), os: util::os_name().into(), device_key: public };
         let start = api::start(&url, &req).await?;
         let pending = check_start(&start, &url)?;
         let login = Login {
@@ -106,7 +106,7 @@ impl Daemon {
         Ok(res)
     }
 
-    /// 同じサーバーに登録し直すときは、同じノード鍵を使う.
+    /// 同じサーバーに登録し直すときは、同じ端末の鍵を使う.
     /// サーバーは同じ鍵の端末がすでにあれば承認を断る（STITI-3008）ので、登録し直すのは、サーバーの端末の一覧で消した後
     /// （消された端末のトークンは使えなくなる）
     async fn node_secret(&self, url: &str) -> Result<String> {

@@ -62,7 +62,7 @@ def approve(s: State, a: DeviceAuthDto): Unit = {
     if (chosen.nonEmpty) s"ネットワーク ${chosen.mkString("、")} に入れます。入れたネットワークのすべての端末に、この端末から届くようになります。"
     else if (s.newNet.v.trim.nonEmpty) s"ネットワーク「${s.newNet.v.trim}」を作って入れます。"
     else "どのネットワークにも入れません（あとから「端末」の画面で入れられます）。"
-  Dialog.confirm(s"端末「${s.name.v.trim}」（${Fmt.os(a.os)}・公開鍵の指紋 ${Fmt.fingerprint(a.nodeKey)}）を、あなたの端末として登録し、$where 承認しますか？", "承認する", danger = chosen.nonEmpty)(go())
+  Dialog.confirm(s"端末「${s.name.v.trim}」（${Fmt.os(a.os)}・公開鍵の指紋 ${Fmt.fingerprint(a.deviceKey)}）を、あなたの端末として登録し、$where 承認しますか？", "承認する", danger = chosen.nonEmpty)(go())
 }
 
 def auths(s: State) = computed(if (s.done.v) Nil else s.auth.v.toList)
@@ -94,7 +94,7 @@ def blocked(s: State, a: DeviceAuthDto) = s.mine.mapC(m => !a.sameNetwork && !m)
       <dl class="facts small">
         <dt>OS</dt><dd>{{ Fmt.os(a.os) }}</dd>
         <dt>申し込み</dt><dd>{{ Fmt.time(a.requestedAt) }}（{{ a.clientIp.getOrElse("IP 不明") }}）</dd>
-        <dt>公開鍵の指紋</dt><dd class="mono" :title="a.nodeKey">{{ Fmt.fingerprint(a.nodeKey) }}</dd>
+        <dt>公開鍵の指紋</dt><dd class="mono" :title="a.deviceKey">{{ Fmt.fingerprint(a.deviceKey) }}</dd>
         <dt>期限</dt><dd>{{ left(s, a).mapC(_.getOrElse("切れました")) }}</dd>
       </dl>
       <div v-if="!a.sameNetwork" class="warn">

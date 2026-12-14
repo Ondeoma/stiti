@@ -3,12 +3,12 @@
 //! TUN を作り、サーバーとつなぎ、画面と CLI にはローカルの API で答える.
 
 mod api;
+mod cidr_policy;
 mod claims;
 mod daemon;
 mod endpoints;
 mod local;
 mod login;
-mod netcheck;
 mod relay;
 mod rotate;
 mod server;

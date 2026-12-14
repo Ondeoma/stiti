@@ -1,4 +1,4 @@
-//! ノード鍵の取り替え（二段）:
+//! 端末の鍵の取り替え（二段）:
 //! 1. 新しい鍵を作り、`pendingPrivateKey` として状態ファイルに保存する
 //! 2. サーバーに送る（`/api/device/rotate-key`）
 //! 3. 送れたら `privateKey` と入れ替えて保存し、動いているサーバーの鍵を替える（ソケット・TUN はそのまま）
@@ -17,7 +17,7 @@ use stiti_proto::local::now_secs;
 use stiti_proto::urls;
 
 impl Daemon {
-    /// ノード鍵を取り替える
+    /// 端末の鍵を取り替える
     pub(crate) async fn rotate_key(&self, url: &str) -> Result<()> {
         let _one = self.rotating.lock().await;
         let new_key = key::secret_b64(&key::random().map_err(|e| anyhow!(e))?);
@@ -69,7 +69,7 @@ impl Daemon {
             e.pending_private_key = None;
             Ok(e.clone())
         })?;
-        tracing::info!("{url}: ノード鍵を取り替えました（{}）", key::public_b64(new_key).unwrap_or_default());
+        tracing::info!("{url}: 端末の鍵を取り替えました（{}）", key::public_b64(new_key).unwrap_or_default());
         if rekey && Daemon::is_running(&inner, url) {
             drop(inner);
             // 同じ UDP のソケット・TUN のまま鍵を替え、コントロール・中継をつなぎ直す
@@ -210,14 +210,14 @@ mod tests {
         let dir = test_dir("rotate-ok");
         let (url, mut sent) = fake_rotate_server("204 No Content").await;
         let d = daemon_with(&url, &dir).await;
-        let before = d.handle(Request::Status).await.status.unwrap().servers[0].node_key.clone();
+        let before = d.handle(Request::Status).await.status.unwrap().servers[0].device_key.clone();
         let r = d.handle(Request::RotateKey { server: url.clone() }).await;
         assert!(r.ok, "{r:?}");
         let after = r.status.unwrap().servers[0].clone();
-        assert_ne!(after.node_key, before);
+        assert_ne!(after.device_key, before);
         // サーバーに送ったのは新しい公開鍵（秘密鍵ではない）
         let body = sent.recv().await.unwrap();
-        assert!(body.contains(&after.node_key), "{body}");
+        assert!(body.contains(&after.device_key), "{body}");
         let st = load(&dir);
         assert_ne!(st.servers[0].private_key, SECRET_KEY);
         assert!(st.servers[0].pending_private_key.is_none(), "送れたら pending は消す");

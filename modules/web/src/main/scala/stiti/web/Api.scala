@@ -51,6 +51,10 @@ object Api extends sbirds.web.ApiBase {
   def renameDevice(id: UUID, name: String): Future[Unit] = patchUnit(s"/api/devices/$id", RenameReq(name).asJson)
   def deleteDevice(id: UUID): Future[Unit] = delete(s"/api/devices/$id")
 
+  /** 自分の名前で端末が承認されたことの知らせ（まだ既読にしていないもの）. */
+  def deviceNotices(): Future[List[DeviceNoticeDto]] = get[List[DeviceNoticeDto]]("/api/device-notices")
+  def readDeviceNotice(id: UUID): Future[Unit] = postUnit(s"/api/device-notices/$id/read", Json.obj())
+
   /** 承認を待っている登録の申し込み（端末に出たコードで）. */
   def deviceAuth(code: String): Future[DeviceAuthDto] =
     post[DeviceAuthDto]("/api/device/auth", Json.obj("userCode" -> code.asJson))

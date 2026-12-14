@@ -13,7 +13,7 @@ object Wire {
   enum In {
 
     /** 端末が送る version は読まない（いまは版で動きを変えないため）. */
-    case Hello(nodeKey: String)
+    case Hello(deviceKey: String)
     case Endpoints(endpoints: List[String])
     case Ping
     case Invalid(reason: String)
@@ -32,8 +32,8 @@ object Wire {
       }
     }.getOrElse(In.Invalid("JSON として読めません"))
 
-  /** Netmap（全体を送り直す. 自分は peers に含めない）. */
-  def netmap(self: DeviceRow, nets: List[NetRow], relayUrl: Option[String], stun: List[String]): String =
+  /** 相手の一覧（全体を送り直す. 自分は peers に含めない）. 種類 netmap・項目 nodeKey は、動いている端末との互換のため変えない. */
+  def peerMap(self: DeviceRow, nets: List[NetRow], relayUrl: Option[String], stun: List[String]): String =
     Json.obj(
       "type" -> "netmap".asJson,
       "self" -> Json.obj("deviceId" -> self.id.asJson, "name" -> self.name.asJson, "user" -> self.userName.asJson),
@@ -54,7 +54,7 @@ object Wire {
     "name" -> p.name.asJson,
     "user" -> p.user.asJson,
     "os" -> p.os.asJson,
-    "nodeKey" -> p.nodeKey.asJson,
+    "nodeKey" -> p.deviceKey.asJson,
     "address" -> p.address.asJson,
     "endpoints" -> p.endpoints.asJson,
     "online" -> p.online.asJson,

@@ -77,6 +77,7 @@ def navClass(p: String) = Router.href.mapC { h =>
     <RouterLink v-for="n in nav" :to="n._1" :class="navClass(n._1)">{{ n._2 }}</RouterLink>
   </div>
   <main class="main">
+    <DeviceNotices v-if="loggedIn" />
     <RouterComponent v-if="s.ready" :routes="routes" :reloadOnQueryChange="false" />
   </main>
   <DialogHost />

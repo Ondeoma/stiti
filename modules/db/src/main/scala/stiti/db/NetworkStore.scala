@@ -19,7 +19,7 @@ object NetworkStore {
   val MaxNetworksPerUser = 50
 }
 
-/** ネットワーク・メンバー・ネットワークの中の端末（仮想 IP）. 変更の結果に、Netmap を配り直す端末の ID を返すものがある. */
+/** ネットワーク・メンバー・ネットワークの中の端末（仮想 IP）. 変更の結果に、相手の一覧を配り直す端末の ID を返すものがある. */
 final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- ネットワーク
@@ -135,7 +135,7 @@ final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
         }
   )
 
-  /** メンバーを外す. その人の端末もネットワークから抜ける. Netmap を配り直す端末（外した人の端末と、残る端末）を返す. */
+  /** メンバーを外す. その人の端末もネットワークから抜ける. 相手の一覧を配り直す端末（外した人の端末と、残る端末）を返す. */
   def removeMember(id: UUID, userId: UUID): IO[Either[ErrorCode, List[UUID]]] = tx(
     lockMembers(id) *>
       sql"select role from network_member where network_id = $id and user_id = $userId".query[String]
@@ -186,7 +186,7 @@ final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /**
    * 端末をネットワークに入れ、空いている最小の仮想 IP を割り当てる（入っていれば今の IP のまま）.
-   * 端末の持ち主がメンバーでなければ入れない. Netmap を配り直す端末を返す.
+   * 端末の持ち主がメンバーでなければ入れない. 相手の一覧を配り直す端末を返す.
    */
   def joinC(id: UUID, deviceId: UUID): ConnectionIO[Either[ErrorCode, List[UUID]]] =
     (for {
@@ -227,7 +227,7 @@ final class NetworkStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def join(id: UUID, deviceId: UUID): IO[Either[ErrorCode, List[UUID]]] = tx(joinC(id, deviceId))
 
-  /** 端末をネットワークから外す（仮想 IP は空く）. Netmap を配り直す端末（外した端末を含む）を返す. */
+  /** 端末をネットワークから外す（仮想 IP は空く）. 相手の一覧を配り直す端末（外した端末を含む）を返す. */
   def leave(id: UUID, deviceId: UUID): IO[Either[ErrorCode, List[UUID]]] = tx(
     devicesC(id).flatMap(ds =>
       sql"delete from network_device where network_id = $id and device_id = $deviceId".update.run.map(n =>

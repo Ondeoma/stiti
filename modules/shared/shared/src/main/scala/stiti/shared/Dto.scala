@@ -1,7 +1,7 @@
 package stiti.shared
 
 import io.circe.*
-import io.circe.derivation.{Configuration, ConfiguredDecoder}
+import io.circe.derivation.{Configuration, ConfiguredCodec, ConfiguredDecoder}
 
 import java.util.UUID
 
@@ -10,6 +10,17 @@ import java.util.UUID
 
 /** 省いた項目は既定の値にする（API・MCP から必要な項目だけ送れるように）. */
 given Configuration = Configuration.default.withDefaults
+
+/**
+ * 中と外で名前が違う項目. 中では deviceKey（端末の鍵）と呼ぶが、JSON では動いている端末・画面との互換のため nodeKey のまま読み書きする.
+ * deviceKey を持つ型は、derives の代わりにこの設定で Codec を作る.
+ */
+object WireNames {
+  val config: Configuration = Configuration.default.withDefaults.withTransformMemberNames {
+    case "deviceKey" => "nodeKey"
+    case n => n
+  }
+}
 
 final case class ClientConfigDto(devLogin: Boolean, oidc: Boolean, version: String)
   derives Encoder.AsObject, ConfiguredDecoder
@@ -110,13 +121,28 @@ final case class DeviceNetDto(id: UUID, name: String, address: String) derives E
 final case class DeviceDto(id: UUID,
                            name: String,
                            os: String,
-                           nodeKey: String,
+                           deviceKey: String,
                            online: Boolean,
                            lastSeen: Option[String],
                            createdAt: String,
-                           networks: List[DeviceNetDto]) derives Encoder.AsObject, Decoder
+                           networks: List[DeviceNetDto])
+
+object DeviceDto {
+  given Codec.AsObject[DeviceDto] = ConfiguredCodec.derived(using WireNames.config)
+}
 
 final case class RenameReq(name: String) derives Encoder.AsObject, Decoder
+
+/**
+ * 自分の名前で端末が承認されたことの知らせ（まだ既読にしていないもの）. 名前・OS・申し込んだ IP（clientIp）は承認したときの値.
+ * deviceId は、端末がもう外されていれば None.
+ */
+final case class DeviceNoticeDto(id: UUID,
+                                 deviceId: Option[UUID],
+                                 name: String,
+                                 os: String,
+                                 clientIp: Option[String],
+                                 approvedAt: String) derives Encoder.AsObject, Decoder
 
 /**
  * 承認の画面で見せる、登録の申し込み. clientIp は申し込んだ IP（自分が始めたものかを確かめる手がかり）.
@@ -125,16 +151,22 @@ final case class RenameReq(name: String) derives Encoder.AsObject, Decoder
 final case class DeviceAuthDto(userCode: String,
                                name: String,
                                os: String,
-                               nodeKey: String,
+                               deviceKey: String,
                                clientIp: Option[String],
                                requestedAt: String,
                                expiresAt: String,
                                sameNetwork: Boolean = false)
-  derives Encoder.AsObject, ConfiguredDecoder
 
-/** 端末の登録の申し込み（端末から. ログインなしで呼べる）. nodeKey は WireGuard の公開鍵（base64）. */
-final case class DeviceStartReq(name: String = "", os: String = "", nodeKey: String = "")
-  derives Encoder.AsObject, ConfiguredDecoder
+object DeviceAuthDto {
+  given Codec.AsObject[DeviceAuthDto] = ConfiguredCodec.derived(using WireNames.config)
+}
+
+/** 端末の登録の申し込み（端末から. ログインなしで呼べる）. deviceKey は WireGuard の公開鍵（base64）. */
+final case class DeviceStartReq(name: String = "", os: String = "", deviceKey: String = "")
+
+object DeviceStartReq {
+  given Codec.AsObject[DeviceStartReq] = ConfiguredCodec.derived(using WireNames.config)
+}
 
 /** 端末がトークンを受け取る（申し込みで受け取った deviceCode で）. */
 final case class DeviceTokenReq(deviceCode: String = "") derives Encoder.AsObject, ConfiguredDecoder
@@ -142,8 +174,12 @@ final case class DeviceTokenReq(deviceCode: String = "") derives Encoder.AsObjec
 /** 確認用のコードで、承認を待っている申し込みを見る. */
 final case class UserCodeReq(userCode: String = "") derives Encoder.AsObject, ConfiguredDecoder
 
-/** ノード鍵を替える（端末のトークンで）. */
-final case class NodeKeyReq(nodeKey: String = "") derives Encoder.AsObject, ConfiguredDecoder
+/** 端末の鍵を替える（端末のトークンで）. */
+final case class DeviceKeyReq(deviceKey: String = "")
+
+object DeviceKeyReq {
+  given Codec.AsObject[DeviceKeyReq] = ConfiguredCodec.derived(using WireNames.config)
+}
 
 /** 承認. networks は入れるネットワーク（自分がメンバーのもの）. name を省くと端末が名乗った名前. */
 final case class ApproveReq(userCode: String, networks: List[UUID] = Nil, name: Option[String] = None)

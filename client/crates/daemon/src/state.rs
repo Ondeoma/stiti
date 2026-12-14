@@ -1,4 +1,4 @@
-//! 状態ファイル（サーバーの一覧・端末のトークン・ノード鍵の秘密鍵）. デーモンだけが読める（0600）.
+//! 状態ファイル（サーバーの一覧・端末のトークン・端末の鍵の秘密鍵）. デーモンだけが読める（0600）.
 //!
 //! 親のフォルダは、自分で作ったときだけ 0700 にする（Windows は SYSTEM・Administrators だけの ACL）.
 //! すでにあるフォルダは確かめるだけにし、ほかの利用者が書き換えられるなら断る（`--state /tmp/x` で /tmp を壊さない）.
@@ -48,7 +48,7 @@ pub struct State {
     pub up: bool,
     #[serde(default)]
     pub servers: Vec<ServerEntry>,
-    /// ノード鍵を自動で取り替える間隔（日）. なければ取り替えない（既定）
+    /// 端末の鍵を自動で取り替える間隔（日）. なければ取り替えない（既定）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_rotate_days: Option<u32>,
     /// 全体で足した、受け入れる仮想のネットワークの範囲（既定の 100.64.0.0/10 のほか）
@@ -93,12 +93,12 @@ pub struct ServerEntry {
     pub device_id: String,
     /// 端末のトークン（stitid_...）
     pub token: String,
-    /// ノード鍵の秘密鍵（base64）. このファイルの外に出さない
+    /// 端末の鍵の秘密鍵（base64）. このファイルの外に出さない
     pub private_key: String,
     /// 取り替えの途中の新しい秘密鍵（サーバーに送る前に保存する. 送れたら private_key と入れ替える）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_private_key: Option<String>,
-    /// ノード鍵を作った時刻（UNIX 秒. 自動の取り替えに使う）
+    /// 端末の鍵を作った時刻（UNIX 秒. 自動の取り替えに使う）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_created_at: Option<u64>,
     /// ネットワークごとの使う・使わない（ない ID は使う）

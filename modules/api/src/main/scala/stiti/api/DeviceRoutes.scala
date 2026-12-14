@@ -9,7 +9,7 @@ import org.http4s.circe.CirceEntityCodec.*
 import sbirds.auth.Crypto
 import sbirds.http.RateLimit
 import stiti.auth.DeviceTokens
-import stiti.core.{DeviceCode, ErrorCode, NodeKey}
+import stiti.core.{DeviceCode, DeviceKey, ErrorCode}
 import stiti.db.*
 import stiti.shared.*
 
@@ -18,13 +18,14 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * 端末: 登録（申し込み・承認・トークンの受け取り）, 端末のトークンで呼ぶ API, 自分の端末の一覧・名前・削除.
+ * 端末: 登録（申し込み・承認・トークンの受け取り）, 端末のトークンで呼ぶ API, 自分の端末の一覧・名前・削除,
+ * 承認したことの知らせ（一覧・既読）.
  * 登録の流れは docs/design.md の「端末の登録」.
  */
 final class DeviceRoutes(devices: DeviceStore,
                          networks: NetworkStore,
                          deviceAuth: DeviceAuth,
-                         bus: NetmapBus,
+                         bus: PeerMapBus,
                          val sessions: SessionAuth,
                          cfg: ApiConfig)
   extends RouteSupport {
@@ -39,6 +40,8 @@ final class DeviceRoutes(devices: DeviceStore,
     case req @ GET -> Root / "api" / "devices" => getDevices(req)
     case req @ PATCH -> Root / "api" / "devices" / UuidVar(id) => patchDevice(req, id)
     case req @ DELETE -> Root / "api" / "devices" / UuidVar(id) => deleteDevice(req, id)
+    case req @ GET -> Root / "api" / "device-notices" => getNotices(req)
+    case req @ POST -> Root / "api" / "device-notices" / UuidVar(id) / "read" => postNoticeRead(req, id)
   }
 
   private val rnd = new SecureRandom()
@@ -58,7 +61,7 @@ final class DeviceRoutes(devices: DeviceStore,
       val os = r.os.filter(ch => ch.isLetterOrDigit || ch == '-' || ch == '_').take(20)
       (
         DeviceName.check(r.name).left.map(_ => ErrorCode.DeviceNameInvalid),
-        NodeKey.normalize(r.nodeKey).left.map(_ => ErrorCode.DeviceAuthInvalid)
+        DeviceKey.normalize(r.deviceKey).left.map(_ => ErrorCode.DeviceAuthInvalid)
       ).tupled match {
         case Left(e) => err(e)
         case Right((name, key)) =>
@@ -155,8 +158,8 @@ final class DeviceRoutes(devices: DeviceStore,
 
   private def postRotateKey(req: Request[IO]): IO[Response[IO]] =
     device(req)(d =>
-      body[NodeKeyReq](req) { r =>
-        NodeKey.normalize(r.nodeKey) match {
+      body[DeviceKeyReq](req) { r =>
+        DeviceKey.normalize(r.deviceKey) match {
           case Left(e) => err(ErrorCode.DeviceAuthInvalid, e)
           case Right(k) => published(bus)(devices.rotateKey(d.id, k))
         }
@@ -187,6 +190,14 @@ final class DeviceRoutes(devices: DeviceStore,
       devices.delete(id, Some(u.id)).flatMap(_.fold(err(ErrorCode.DeviceNotFound))(ids =>
         bus.publish(ids) *> NoContent()
       ))
+    )
+
+  private def getNotices(req: Request[IO]): IO[Response[IO]] =
+    authed(req)(u => devices.notices(u.id).flatMap(Ok(_)))
+
+  private def postNoticeRead(req: Request[IO], id: UUID): IO[Response[IO]] =
+    authed(req)(u =>
+      devices.readNotice(id, u.id).flatMap(if _ then NoContent() else err(ErrorCode.DeviceNoticeNotFound))
     )
 
   private def clientIp(req: Request[IO]): Option[String] = RateLimit.clientIp(req, cfg.rateLimit.trustedProxies)

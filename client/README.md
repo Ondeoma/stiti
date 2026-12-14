@@ -77,7 +77,7 @@ sudo ./target/debug/stitid
 
 | もの | 場所 |
 |---|---|
-| 状態ファイル（サーバー・トークン・ノード鍵の秘密鍵. 0600） | macOS `/Library/Application Support/stiti/state.json`、Linux `/var/lib/stiti/state.json`、Windows `%ProgramData%\stiti\state.json` |
+| 状態ファイル（サーバー・トークン・端末の鍵の秘密鍵. 0600） | macOS `/Library/Application Support/stiti/state.json`、Linux `/var/lib/stiti/state.json`、Windows `%ProgramData%\stiti\state.json` |
 | ローカルの API | `/var/run/stiti.sock`（root と、グループ `stiti` に読み書きを許す. macOS で `stiti` がなければ `admin`. どちらもなければ root だけ）、Windows `\\.\pipe\stiti`（SYSTEM・Administrators と、あればローカルのグループ `stiti` だけを許す DACL を明示して作る. ほかの機械からは断る. CLI・画面は、相手が SYSTEM か管理者の権限のプロセスかを確かめる） |
 
 - `--state <パス>`・`--socket <パス>`（環境変数 `STITI_STATE`・`STITI_SOCKET` でも同じ）で場所を変えられます。CLI と画面も `STITI_SOCKET` を読みます。
@@ -133,8 +133,8 @@ stiti network https://vpn.example.com <ネットワークの ID> off   # ネッ�
 stiti down                              # 全体を無効にする（TUN を消す）
 stiti up                                # 全体を有効にする
 stiti logout https://vpn.example.com    # サーバーから抜ける（サーバーの端末も消す）
-stiti rotate-key https://vpn.example.com   # ノード鍵を取り替える
-stiti auto-rotate 90                    # ノード鍵を 90 日ごとに自動で取り替える（off で切る. 既定は切）
+stiti rotate-key https://vpn.example.com   # 端末の鍵を取り替える
+stiti auto-rotate 90                    # 端末の鍵を 90 日ごとに自動で取り替える（off で切る. 既定は切）
 stiti allow-cidr 10.8.0.0/16            # 受け入れる仮想のネットワークの範囲を足す（全体. 既定は 100.64.0.0/10 だけ）
 stiti allow-cidr --server https://vpn.example.com 10.9.0.0/16   # このサーバーだけに足す（何も書かなければ戻す）
 ```
@@ -150,7 +150,7 @@ stiti allow-cidr --server https://vpn.example.com 10.9.0.0/16   # このサー�
 - 画面: サーバーの追加（ログイン. 承認の画面をブラウザで開く. 確認用のコードのコピー）、ネットワークの使う/使わない（この端末だけで止める）、
   相手の一覧（オンラインのものから. 仮想 IP は押すとコピー. 状態は「直接」「中継」「つないでいます…」「応答なし」「相手がオフライン」. 行を開くと送った量・受け取った量）、
   使えていないネットワークの理由と次にやること・管理画面へのリンク（登録したサーバーと同じオリジンだけ開く）、
-  「…」メニューの「ノード鍵を取り替える」「このサーバーから外す（端末を削除）」（画面の中で確かめる）、「詳細設定」の自動の取り替えの間隔と受け入れる範囲。
+  「…」メニューの「端末の鍵を取り替える」「このサーバーから外す（端末を削除）」（画面の中で確かめる）、「詳細設定」の自動の取り替えの間隔と受け入れる範囲。
   デーモンにつながらないときは、OS ごとの起動のコマンド（コピーできる）を出します。
 - トレイ: 状態でアイコンが変わります（緑: 有効でつながっている・橙: つないでいる途中か承認待ち・灰: 無効かデーモンにつながらない）。
   ネットワークごとの「〈名前〉 〈仮想 IP〉 をコピー」、承認待ちの「承認の画面を開く」を並べます。Windows・Linux では左クリックでウィンドウを開きます。
@@ -170,7 +170,7 @@ cargo run -p stiti-app --no-default-features
   試験のときだけ、`stiti login --allow-insecure-http`（状態ファイルの `allowInsecureHttp` に残る）か、デーモンの環境変数 `STITI_ALLOW_HTTP=1` で許せます。
 - **承認の URL**（サーバーが返す `verifyUrl`）は http・https だけを受け付けます。登録するサーバーと同じオリジンでなければ警告を付け、画面は自動で開かず、URL を表示するだけにします。
   画面のアプリの `open_url` は、デーモンが確かめた（警告のない）承認の URL しか開きません。
-- **中継の URL**（Netmap の `relay.url`）には端末のトークンを送るので、サーバーと違うホストなら wss だけにします（ws は localhost どうしか、同じホストで平文を許しているときだけ）。
+- **中継の URL**（相手の一覧の `relay.url`）には端末のトークンを送るので、サーバーと違うホストなら wss だけにします（ws は localhost どうしか、同じホストで平文を許しているときだけ）。
 - サーバーの URL は利用者が入れたものを使い、`/api/device/token` の応答の `server.url` では変えません。HTTP の転送（リダイレクト）は追いません。
 - WebSocket の 1 メッセージは 4MiB まで、ローカルの API の要求は 1 行 64KiB・同時の接続は 64 本までです。
 - 状態ファイルは、一時ファイルを作るときから 0600（O_NOFOLLOW）で書き、fsync してから rename で置き換えます。デーモンは umask 077 で動きます。
@@ -189,7 +189,7 @@ cargo run -p stiti-app --no-default-features
 - ローカルの API は、つないだまま 60 秒何も送らない接続と、10 秒たっても応答を読まない接続を閉じます。
 - status（ローカルの API）とログに、トークンと秘密鍵は出しません。CLI は、サーバーから来た文字の制御文字を伏せて表示します。
 
-## ノード鍵の取り替え
+## 端末の鍵の取り替え
 
 `stiti rotate-key <server>`・ローカルの API の `{"cmd":"rotateKey","server":"..."}`・画面の「鍵を取り替える」で、次の順に行います。
 
@@ -204,18 +204,18 @@ cargo run -p stiti-app --no-default-features
 自動の取り替えは、`stiti auto-rotate <日数>`（`{"cmd":"autoRotate","days":90}`. `null`・`off` で切る）で選べます（既定は切）。
 1 時間ごとに、鍵を作ってからの日数を確かめ、過ぎたサーバーの鍵を取り替えます。失敗したら次の確かめで試し直します。
 pending が残っているときは、起動したときにもう一度送ります（同じ鍵を送り直すのは安全）。
-コントロールが `STITI-4001`（鍵がサーバーの記録と違う）で閉じられたときは、pending の鍵で試し、Netmap が届けばそれを正式にします。
+コントロールが `STITI-4001`（鍵がサーバーの記録と違う）で閉じられたときは、pending の鍵で試し、相手の一覧が届けばそれを正式にします。
 それもだめなら元の鍵に戻し、ログインし直すよう status に出します。
 
 ## 動き（design.md の補足）
 
-- **サーバーごと**に、ノード鍵・トークン・コントロールの接続・WireGuard の UDP のソケット（51820、使われていれば空いているポート）・中継の接続を 1 つずつ持ちます。
+- **サーバーごと**に、端末の鍵・トークン・コントロールの接続・WireGuard の UDP のソケット（51820、使われていれば空いているポート）・中継の接続を 1 つずつ持ちます。
   エンドポイントは端末ごと（`endpoints` は 1 つの一覧）なので、UDP のソケットもネットワークごとではなくサーバーごとにしています。
 - **ネットワークごと**に TUN を 1 つ作ります（仮想 IP を付け、CIDR を経路にする. MTU 1280. WireGuard のパケットが中継の 1 フレーム 2048 バイトに収まる）。
   同じ相手が複数のネットワークにいるときは、WireGuard のセッションは 1 つで、復号した IP パケットの送り元（相手の仮想 IP）でネットワークを決めます。
 - 同時に使うネットワークの CIDR が重なるとき（サーバーをまたいでも確かめる）は、先着順にはしません.
   前に使っていたネットワーク（状態ファイルの `activeNetworks`）が片方だけならそれを使い、それ以外は両方を止めます. 理由は status の `reason` に出ます。
-  使わないようにしたネットワーク・Netmap から消えたネットワーク・抜けたサーバーの分は、優先からも外します（down では外さない）。
+  使わないようにしたネットワーク・相手の一覧から消えたネットワーク・抜けたサーバーの分は、優先からも外します（down では外さない）。
 - 経路は相手ごと: 全エンドポイントに送る → 5 秒で直接の返事がなければ中継（すぐ中継でハンドシェイクし直す）→ 中継の間も 10 秒ごとに直接でハンドシェイクを試す → 直接で受けたらそのアドレスに切り替え → 5 秒受けなければ中継に戻す。
   WireGuard の keepalive は 2 秒（直接の経路が切れたことを 5 秒で気づけるように）。
 - 直接届いたパケットの相手は、ハンドシェイクの開始なら `parse_handshake_anon` で公開鍵を、ほかは受け手の index（`receiver_idx >> 8`）で見分けます。
@@ -237,8 +237,8 @@ pending が残っているときは、起動したときにもう一度送りま
 | `{"cmd":"logout","server":"<url>"}` | そのサーバーから外す（端末を削除） |
 | `{"cmd":"up"}`・`{"cmd":"down"}` | 全体を有効・無効にする |
 | `{"cmd":"network","server":"<url>","id":"<ID>","enabled":false}` | ネットワークをこの端末だけで使う・使わない（ID は 128 文字まで） |
-| `{"cmd":"rotateKey","server":"<url>"}` | ノード鍵を取り替える |
-| `{"cmd":"autoRotate","days":90}` | ノード鍵を自動で取り替える間隔（`null` で切る） |
+| `{"cmd":"rotateKey","server":"<url>"}` | 端末の鍵を取り替える |
+| `{"cmd":"autoRotate","days":90}` | 端末の鍵を自動で取り替える間隔（`null` で切る） |
 | `{"cmd":"allowCidrs","server":"<url>","cidrs":["10.8.0.0/16"]}` | 受け入れる範囲を足す（`server` がなければ全体. 空で戻す） |
 
 応答は次の形です。

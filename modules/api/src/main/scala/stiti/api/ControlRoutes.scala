@@ -9,19 +9,19 @@ import org.http4s.server.websocket.WebSocketBuilder
 import org.http4s.websocket.WebSocketFrame
 import sbirds.http.Errors
 import sbirds.observe.Log
-import stiti.core.{Endpoint, ErrorCode, NodeKey}
+import stiti.core.{DeviceKey, Endpoint, ErrorCode}
 import stiti.db.*
 
 import java.util.UUID
 import scala.concurrent.duration.*
 
 /**
- * コントロールの WebSocket（/api/control）. 端末が常時つなぎ、hello・endpoints・ping を送り、Netmap を受け取る.
+ * コントロールの WebSocket（/api/control）. 端末が常時つなぎ、hello・endpoints・ping を送り、相手の一覧を受け取る.
  * 同じ端末が 2 本目をつないだら、古いほうを切る.
  */
 final class ControlRoutes private (devices: DeviceStore,
                                    auth: DeviceAuth,
-                                   bus: NetmapBus,
+                                   bus: PeerMapBus,
                                    cfg: ApiConfig,
                                    conns: Connections[UUID, String])
   extends Http4sDsl[IO] {
@@ -77,10 +77,10 @@ final class ControlRoutes private (devices: DeviceStore,
     def close(e: ErrorCode, detail: Option[String] = None): IO[Unit] = out.close(Some(Wire.error(e, detail)))
   }
 
-  private def sendNetmap(s: Session): IO[Unit] =
-    devices.netmapOf(s.dev.id).flatMap {
+  private def sendPeerMap(s: Session): IO[Unit] =
+    devices.peerMapOf(s.dev.id).flatMap {
       case None => s.close(ErrorCode.DeviceTokenInvalid)
-      case Some((row, n)) => s.say(Wire.netmap(row, n, cfg.relayUrl, cfg.stun))
+      case Some((row, n)) => s.say(Wire.peerMap(row, n, cfg.relayUrl, cfg.stun))
     }
 
   /**
@@ -124,7 +124,7 @@ final class ControlRoutes private (devices: DeviceStore,
         s.conn.get.flatMap(_.traverse_(c => devices.disconnected(s.dev.id, c).flatMap(bus.publish)))
     )
     val updates = bus.changes(s.dev.id).evalMap(_ =>
-      logged("netmap", s)(s.conn.get.flatMap(c => IO.whenA(c.isDefined)(sendNetmap(s))))
+      logged("peerMap", s)(s.conn.get.flatMap(c => IO.whenA(c.isDefined)(sendPeerMap(s))))
     )
     val tick = Stream.awakeEvery[IO](1.second).evalMap { _ =>
       val step = (IO.monotonic, s.lastIn.get, s.conn.get).flatMapN { (now, last, c) =>
@@ -174,14 +174,14 @@ final class ControlRoutes private (devices: DeviceStore,
    * （先に閉じると、古い接続の後片付けで一瞬オフラインに見えるため）. 途中で失敗したら閉じて、端末につなぎ直させる.
    */
   private def onHello(s: Session, key: String): IO[Unit] =
-    NodeKey.normalize(key) match {
-      case Right(k) if k == s.dev.nodeKey =>
+    DeviceKey.normalize(key) match {
+      case Right(k) if k == s.dev.deviceKey =>
         IO.randomUUID.flatMap(c =>
           (devices.connected(s.dev.id, c).flatMap(bus.publish) *> s.conn.set(Some(c)) *>
             conns.register(s.dev.id, s.out, Some(Wire.error(ErrorCode.ControlReplaced))).flatMap(id =>
               s.reg.set(Some(id))
             ) *>
-            sendNetmap(s)).handleErrorWith(e =>
+            sendPeerMap(s)).handleErrorWith(e =>
             Log.report(ErrorCode.Unexpected, s"hello from ${s.dev.id}: ${e.getMessage}", e) *>
               s.close(ErrorCode.Unexpected)
           )
@@ -209,6 +209,6 @@ object ControlRoutes {
   val EndpointsMaxGap: FiniteDuration = 30.seconds
   val EndpointsQuiet: FiniteDuration = 1.minute
 
-  def create(devices: DeviceStore, auth: DeviceAuth, bus: NetmapBus, cfg: ApiConfig): IO[ControlRoutes] =
+  def create(devices: DeviceStore, auth: DeviceAuth, bus: PeerMapBus, cfg: ApiConfig): IO[ControlRoutes] =
     Connections.create[UUID, String].map(new ControlRoutes(devices, auth, bus, cfg, _))
 }

@@ -73,7 +73,7 @@ impl Claims {
         }
     }
 
-    /// サーバーの使いたいネットワークを入れ替える. 入っていない（Netmap から消えた・使わない）ものは、優先も外す
+    /// サーバーの使いたいネットワークを入れ替える. 入っていない（相手の一覧から消えた・使わない）ものは、優先も外す
     pub fn set_wants(&self, server: &str, wants: Vec<Claim>) {
         let (changed, sticky_changed) = {
             let mut g = lock(&self.inner);
@@ -215,7 +215,7 @@ mod tests {
         assert!(c.decide("s1", "n1").unwrap_err().contains("どちらも"));
         assert!(c.decide("s2", "n9").unwrap_err().contains("どちらも"));
         assert!(c.decide("s2", "n2").is_ok());
-        // 片方が使わなくなれば、もう片方は使える（Netmap から消えた・使わない）
+        // 片方が使わなくなれば、もう片方は使える（相手の一覧から消えた・使わない）
         c.set_wants("s2", vec![claim("s2", "n2", "100.81.0.0/24")]);
         assert!(c.decide("s1", "n1").is_ok());
     }

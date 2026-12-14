@@ -74,7 +74,7 @@ def checked(e: dom.Event): Boolean = e.target match {
 
     <section v-if="s.settingsOpen" class="card">
       <h3>詳細設定</h3>
-      <label class="small">ノード鍵を自動で取り替える間隔（日. 空なら取り替えない）</label>
+      <label class="small">端末の鍵を自動で取り替える間隔（日. 空なら取り替えない）</label>
       <input type="text" class="mono narrow" placeholder="例 90" v-model="s.days">
       <label class="small">受け入れる仮想のネットワークの範囲（100.64.0.0/10 のほかに足すもの. カンマ区切り）</label>
       <input type="text" class="mono" placeholder="例 10.8.0.0/16" v-model="s.cidrs">
@@ -113,14 +113,14 @@ def checked(e: dom.Event): Boolean = e.target match {
         <div class="menu-wrap">
           <button class="small" aria-haspopup="true" title="このサーバーの操作" @click="Store.toggleMenu(sv.url)">…</button>
           <div v-if="Store.menus.mapC(_.contains(sv.url))" class="menu" role="menu">
-            <button v-if="sv.nodeKey.nonEmpty" role="menuitem" @click="Store.rotateKey(sv)">ノード鍵を取り替える</button>
+            <button v-if="sv.deviceKey.nonEmpty" role="menuitem" @click="Store.rotateKey(sv)">端末の鍵を取り替える</button>
             <button role="menuitem" class="danger" @click="Store.logout(sv)">このサーバーから外す（端末を削除）</button>
           </div>
         </div>
       </div>
       <div class="muted small mono">{{ sv.url }}</div>
       <div v-if="sv.deviceName.nonEmpty" class="small">この端末: {{ sv.deviceName }}（{{ sv.user }}）</div>
-      <div v-if="sv.nodeKey.nonEmpty" class="small muted" :title="sv.nodeKey">鍵の指紋: <span class="mono">{{ sv.fingerprint }}</span></div>
+      <div v-if="sv.deviceKey.nonEmpty" class="small muted" :title="sv.deviceKey">鍵の指紋: <span class="mono">{{ sv.fingerprint }}</span></div>
 
       <div v-if="sv.userCode.nonEmpty" class="pending">
         <div>ブラウザで承認してください。確認用のコード:</div>

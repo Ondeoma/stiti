@@ -13,7 +13,7 @@ import scodec.bits.ByteVector
 import sbirds.db.{ClusterConfig, ClusterNode}
 import sbirds.http.Errors
 import sbirds.observe.Log
-import stiti.core.{ErrorCode, NodeKey, Relay}
+import stiti.core.{DeviceKey, ErrorCode, Relay}
 
 import java.util.UUID
 import scala.concurrent.duration.*
@@ -23,7 +23,7 @@ import scala.concurrent.duration.*
  * 宛先の端末がほかのノードにつないでいるときは、そのノードへ運ぶ.
  *
  *   - 各ノードは、生きているほかのノード（DB のハートビート. sbirds-lib の Cluster）すべてに `/relay/mesh` でつなぐ.
- *   - 1 本の接続で両向きに運ぶ: どちらの端からも、自分につないでいる端末のノード鍵（PRESENT・ABSENT）を送り（最初に今の一覧をまとめて）、
+ *   - 1 本の接続で両向きに運ぶ: どちらの端からも、自分につないでいる端末の鍵（PRESENT・ABSENT）を送り（最初に今の一覧をまとめて）、
  *     FORWARD を送る. 再起動したノードは、起動してすぐに自分からつなぐので、相手のノードがハートビートでそれに気づいて
  *     つなぎ返すのを待たずに、両向きで運べる（ノードの切り替わりで途切れる時間を短くする）.
  *   - 宛先が自分につないでいなければ、その鍵を知らせてきたノードへの接続（自分からつないだものを優先）に FORWARD で送る.
@@ -126,7 +126,7 @@ final class RelayMesh private (cfg: ClusterConfig,
    */
   private def presence(out: Outbox[Array[Byte]]): Stream[IO, Array[Byte]] = {
     val snapshot = Stream.evals(local.keys.map(_.toList)).flatMap(k =>
-      Stream.fromOption(NodeKey.parse(k).toOption).map(raw => Relay.encode(Relay.MeshPresent, raw))
+      Stream.fromOption(DeviceKey.parse(k).toOption).map(raw => Relay.encode(Relay.MeshPresent, raw))
     )
     Stream.bracket(IO.randomUUID.flatTap(w => watchers.update(_ + (w -> out))))(w => watchers.update(_ - w)) >>
       (snapshot ++ out.stream)
@@ -136,15 +136,15 @@ final class RelayMesh private (cfg: ClusterConfig,
   private def onFrame(node: String, b: Array[Byte]): IO[Unit] =
     Relay.decodeForward(b) match {
       case Some(f) =>
-        local.get(NodeKey.encode(f.dst)).flatMap(_.traverse_(_.offer(Relay.encode(Relay.Recv, f.src, f.payload))))
+        local.get(DeviceKey.encode(f.dst)).flatMap(_.traverse_(_.offer(Relay.encode(Relay.Recv, f.src, f.payload))))
       case None => onPresence(node, b)
     }
 
   private def onPresence(node: String, b: Array[Byte]): IO[Unit] =
     Relay.decode(b) match {
-      case Some(f) if f.kind == Relay.MeshPresent => remote.update(_ + (NodeKey.encode(f.key) -> node))
+      case Some(f) if f.kind == Relay.MeshPresent => remote.update(_ + (DeviceKey.encode(f.key) -> node))
       case Some(f) if f.kind == Relay.MeshAbsent =>
-        val k = NodeKey.encode(f.key)
+        val k = DeviceKey.encode(f.key)
         // 端末がほかのノードにつなぎ直した後に、前のノードから届いた ABSENT では消さない
         remote.update(m => if m.get(k).contains(node) then m - k else m)
       case _ => IO.unit

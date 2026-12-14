@@ -52,11 +52,28 @@ class CoreSpec extends munit.FunSuite {
     assertEquals(Cidr.nextDefault(List(cidr("100.80.0.0/16"))), None)
   }
 
-  test("ノード鍵（base64 の 32 バイト）") {
-    val k = NodeKey.encode(Array.fill(32)(7.toByte))
-    assertEquals(NodeKey.normalize(" " + k + " "), Right(k))
-    assert(NodeKey.parse(NodeKey.encode(Array.fill(31)(1.toByte))).isLeft)
-    assert(NodeKey.parse("!!").isLeft)
+  test("端末の鍵（base64 の 32 バイト）") {
+    val k = DeviceKey.encode(Array.fill(32)(7.toByte))
+    assertEquals(DeviceKey.normalize(" " + k + " "), Right(k))
+    assert(DeviceKey.parse(DeviceKey.encode(Array.fill(31)(1.toByte))).isLeft)
+    assert(DeviceKey.parse("!!").isLeft)
+  }
+
+  test("端末の鍵の項目は、JSON では nodeKey のまま（動いている端末・画面との互換）") {
+    import io.circe.parser.decode
+    import io.circe.syntax.*
+    import stiti.shared.*
+    def keys(j: io.circe.Json) = j.asObject.get.keys.toSet
+    val dev = DeviceDto(java.util.UUID.randomUUID(), "pc", "linux", "k", true, None, "2026-01-01T00:00:00Z", Nil)
+    assert(keys(dev.asJson).contains("nodeKey") && !keys(dev.asJson).contains("deviceKey"))
+    assertEquals(decode[DeviceDto](dev.asJson.noSpaces), Right(dev))
+    val auth = DeviceAuthDto("ABCD-EFGH", "pc", "linux", "k", None, "a", "b")
+    assert(keys(auth.asJson).contains("nodeKey") && !keys(auth.asJson).contains("deviceKey"))
+    assertEquals(decode[DeviceAuthDto](auth.asJson.noSpaces), Right(auth))
+    assertEquals(decode[DeviceStartReq]("""{"name":"pc","nodeKey":"k"}"""), Right(DeviceStartReq("pc", "", "k")))
+    assertEquals(DeviceStartReq("pc", "linux", "k").asJson.noSpaces, """{"name":"pc","os":"linux","nodeKey":"k"}""")
+    assertEquals(decode[DeviceKeyReq]("""{"nodeKey":"k"}"""), Right(DeviceKeyReq("k")))
+    assertEquals(DeviceKeyReq("k").asJson.noSpaces, """{"nodeKey":"k"}""")
   }
 
   test("エンドポイント（ip:port と [v6]:port）") {

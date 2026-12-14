@@ -11,11 +11,11 @@ import java.util.UUID
 /**
  * サーバー全体の管理（ApiConfig.admins の人だけ. 画面の Cookie のセッションからだけ受け付ける）.
  * 利用をやめた人（IdP で外した人など）を無効にすると、セッション・API トークンが使えなくなり、
- * その人の端末はコントロール・中継から切られ、同じネットワークの相手の Netmap からも消える.
+ * その人の端末はコントロール・中継から切られ、同じネットワークの相手の一覧からも消える.
  */
 final class AdminRoutes(users: UserStore,
                         devices: DeviceStore,
-                        bus: NetmapBus,
+                        bus: PeerMapBus,
                         val sessions: SessionAuth,
                         cfg: ApiConfig)
   extends RouteSupport {
@@ -35,7 +35,7 @@ final class AdminRoutes(users: UserStore,
   private def postEnable(req: Request[IO], id: UUID): IO[Response[IO]] =
     admin(req)(_ => setDisabled(id, disabled = false))
 
-  /** 無効にする・戻す. どちらも、その人の端末と同じネットワークの端末に Netmap を配り直す（無効なら接続も切れる）. */
+  /** 無効にする・戻す. どちらも、その人の端末と同じネットワークの端末に相手の一覧を配り直す（無効なら接続も切れる）. */
   private def setDisabled(id: UUID, disabled: Boolean): IO[Response[IO]] =
     users.setDisabled(id, disabled).ifM(
       devices.affectedByUser(id).flatMap(bus.publish) *> NoContent(),

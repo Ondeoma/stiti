@@ -53,14 +53,14 @@ case class ServerRow(
     loginError: String,
     /** 平文の http を許しているか（試験用） */
     insecure: Boolean,
-    /** ノード鍵の公開鍵（base64） */
-    nodeKey: String,
+    /** 端末の鍵の公開鍵（base64） */
+    deviceKey: String,
     endpoints: List[String],
     networks: List[NetRow]
 ) {
   def title: String = if (name.nonEmpty) name else url
   /** 公開鍵の指紋（先頭 8 文字. 管理画面と同じ） */
-  def fingerprint: String = nodeKey.take(8)
+  def fingerprint: String = deviceKey.take(8)
   def registered: Boolean = state != "pending"
 }
 
@@ -227,13 +227,13 @@ object Store {
 
   def rotateKey(sv: ServerRow): Unit =
     ask(
-      "ノード鍵を取り替える",
-      s"${sv.title}のノード鍵を取り替えますか？新しい鍵をサーバーに送り、つなぎ直します。少しのあいだ通信が止まります。",
+      "端末の鍵を取り替える",
+      s"${sv.title}の端末の鍵を取り替えますか？新しい鍵をサーバーに送り、つなぎ直します。少しのあいだ通信が止まります。",
       "取り替える",
       danger = false
     ) {
       menus := Set.empty
-      run("rotate_key", js.Dynamic.literal(server = sv.url), _ => toast("ノード鍵を取り替えました。"))
+      run("rotate_key", js.Dynamic.literal(server = sv.url), _ => toast("端末の鍵を取り替えました。"))
     }
 
   /** 登録を始める. 承認の URL がサーバーと同じオリジンのときだけ、自動でブラウザを開く */

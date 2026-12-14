@@ -1,7 +1,7 @@
 package stiti.core
 
 /**
- * 中継のフレーム: [種類 1 バイト][相手のノード鍵 32 バイト][中身]. 中身は WireGuard の暗号化済みのパケット（中継は読まない）.
+ * 中継のフレーム: [種類 1 バイト][相手の端末の鍵 32 バイト][中身]. 中身は WireGuard の暗号化済みのパケット（中継は読まない）.
  */
 object Relay {
   val Send: Byte = 0x01
@@ -14,7 +14,7 @@ object Relay {
 
   // 中継どうし（メッシュ. 複数台の構成）のフレーム. 中身の形は端末とのフレームと同じ.
   // つないだ側 → 受けた側: FORWARD（受けた側につないでいる端末へ運ぶ）.
-  // 受けた側 → つないだ側: PRESENT・ABSENT（受けた側に端末がつないだ・切れた. 鍵は端末のノード鍵）
+  // 受けた側 → つないだ側: PRESENT・ABSENT（受けた側に端末がつないだ・切れた. 鍵は端末の鍵）
   val MeshPresent: Byte = 0x10
   val MeshAbsent: Byte = 0x11
   val MeshForward: Byte = 0x12

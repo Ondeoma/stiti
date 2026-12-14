@@ -1,11 +1,11 @@
-//! ノード鍵（WireGuard の X25519 の鍵ペア）. 秘密鍵は状態ファイルの外に出さない.
+//! 端末の鍵（WireGuard の X25519 の鍵ペア）. 秘密鍵は状態ファイルの外に出さない.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 pub use boringtun::x25519::{PublicKey, StaticSecret};
 
-/// 公開鍵（32 バイト）. 中継のフレーム・Netmap の相手を見分けるのに使う
-pub type NodeKey = [u8; 32];
+/// 公開鍵（32 バイト）. 中継のフレーム・相手の一覧にある相手を見分けるのに使う
+pub type DeviceKey = [u8; 32];
 
 /// 新しい秘密鍵を作る（WireGuard と同じく clamp する）
 pub fn generate(random: [u8; 32]) -> StaticSecret {
@@ -34,7 +34,7 @@ pub fn secret_b64(secret: &StaticSecret) -> String {
 }
 
 /// 秘密鍵から公開鍵を求める
-pub fn public_of(secret: &StaticSecret) -> NodeKey {
+pub fn public_of(secret: &StaticSecret) -> DeviceKey {
     PublicKey::from(secret).to_bytes()
 }
 
@@ -54,7 +54,7 @@ pub fn decode(s: &str) -> Option<[u8; 32]> {
 }
 
 /// 鍵を短く表示する（ログ用. 公開鍵だけに使う）
-pub fn short(key: &NodeKey) -> String {
+pub fn short(key: &DeviceKey) -> String {
     encode(key).chars().take(8).collect()
 }
 

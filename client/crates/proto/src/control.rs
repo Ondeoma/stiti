@@ -11,7 +11,9 @@ pub struct StartRequest {
     pub name: String,
     pub os: String,
     /// WireGuard の公開鍵（base64 32 バイト）
-    pub node_key: String,
+    /// JSON の項目名は、動いている端末・サーバーとの互換のため `nodeKey` のまま
+    #[serde(rename = "nodeKey")]
+    pub device_key: String,
 }
 
 /// `POST /api/device/start` の応答
@@ -77,7 +79,9 @@ pub struct ServerInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RotateKeyRequest {
-    pub node_key: String,
+    /// JSON の項目名は、動いている端末・サーバーとの互換のため `nodeKey` のまま
+    #[serde(rename = "nodeKey")]
+    pub device_key: String,
 }
 
 // ---- コントロールの WebSocket ----
@@ -89,7 +93,9 @@ pub enum ClientMessage {
     #[serde(rename_all = "camelCase")]
     Hello {
         version: String,
-        node_key: String,
+        /// JSON の項目名は、動いている端末・サーバーとの互換のため `nodeKey` のまま
+        #[serde(rename = "nodeKey")]
+        device_key: String,
     },
     Endpoints {
         endpoints: Vec<String>,
@@ -101,7 +107,9 @@ pub enum ClientMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ServerMessage {
-    Netmap(Netmap),
+    /// 種類は、互換のため `netmap` のまま
+    #[serde(rename = "netmap")]
+    PeerMap(PeerMap),
     Pong,
     Error {
         #[serde(default)]
@@ -116,7 +124,7 @@ pub const MAX_ENDPOINTS: usize = 16;
 
 /// 同じネットワークの相手の一覧（変わるたびに全体を送り直す）
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct Netmap {
+pub struct PeerMap {
     #[serde(rename = "self")]
     pub me: SelfInfo,
     #[serde(default)]
@@ -168,7 +176,9 @@ pub struct Peer {
     pub user: String,
     #[serde(default)]
     pub os: String,
-    pub node_key: String,
+    /// JSON の項目名は、動いている端末・サーバーとの互換のため `nodeKey` のまま
+    #[serde(rename = "nodeKey")]
+    pub device_key: String,
     pub address: String,
     #[serde(default)]
     pub endpoints: Vec<String>,
@@ -184,7 +194,7 @@ mod tests {
 
     #[test]
     fn client_messages() {
-        let h = ClientMessage::Hello { version: "0.1.0".into(), node_key: "k".into() };
+        let h = ClientMessage::Hello { version: "0.1.0".into(), device_key: "k".into() };
         assert_eq!(serde_json::to_string(&h).unwrap(), r#"{"type":"hello","version":"0.1.0","nodeKey":"k"}"#);
         let e = ClientMessage::Endpoints { endpoints: vec!["203.0.113.5:51820".into()] };
         assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"type":"endpoints","endpoints":["203.0.113.5:51820"]}"#);
@@ -192,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn netmap_from_design() {
+    fn peer_map_from_design() {
         let j = r#"{ "type": "netmap",
           "self": { "deviceId": "d1", "name": "laptop", "user": "山田" },
           "relay": { "url": "wss://vpn.example.com/relay", "stun": ["vpn.example.com:3478"] },
@@ -202,11 +212,19 @@ mod tests {
                 { "deviceId": "d2", "name": "server-1", "user": "佐藤", "os": "linux",
                   "nodeKey": "a2V5", "address": "100.80.1.3",
                   "endpoints": ["198.51.100.7:51820"], "online": true, "lastSeen": "2026-12-01T10:00:00Z" } ] } ] }"#;
-        let ServerMessage::Netmap(n) = serde_json::from_str(j).unwrap() else { panic!("netmap ではない") };
+        let ServerMessage::PeerMap(n) = serde_json::from_str(j).unwrap() else { panic!("相手の一覧ではない") };
         assert_eq!(n.me.user, "山田");
         assert_eq!(n.relay.as_ref().unwrap().stun, vec!["vpn.example.com:3478"]);
         let p = &n.networks[0].peers[0];
         assert_eq!((p.address.as_str(), p.online), ("100.80.1.3", true));
+        assert_eq!(p.device_key, "a2V5");
+        // 外向きの名前（種類 `netmap`・項目 `nodeKey`）は変えない
+        let out = serde_json::to_value(ServerMessage::PeerMap(n.clone())).unwrap();
+        assert_eq!(out["type"], "netmap");
+        assert_eq!(out["networks"][0]["peers"][0]["nodeKey"], "a2V5");
+        assert!(out["networks"][0]["peers"][0].get("deviceKey").is_none());
+        let rk = serde_json::to_string(&RotateKeyRequest { device_key: "k".into() }).unwrap();
+        assert_eq!(rk, r#"{"nodeKey":"k"}"#);
         assert_eq!(serde_json::from_str::<ServerMessage>(r#"{"type":"pong"}"#).unwrap(), ServerMessage::Pong);
         let e: ServerMessage = serde_json::from_str(r#"{"type":"error","code":"STITI-1","message":"x"}"#).unwrap();
         assert_eq!(e, ServerMessage::Error { code: "STITI-1".into(), message: "x".into() });
@@ -228,7 +246,7 @@ mod tests {
         assert_eq!(a.token.as_deref(), Some("stitid_x"));
         assert!(!format!("{a:?}").contains("stitid_x"), "Debug に token を出さない");
         assert_eq!(a.server.unwrap().name, "会社");
-        let r = StartRequest { name: "m".into(), os: "macos".into(), node_key: "k".into() };
+        let r = StartRequest { name: "m".into(), os: "macos".into(), device_key: "k".into() };
         assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"name":"m","os":"macos","nodeKey":"k"}"#);
     }
 }

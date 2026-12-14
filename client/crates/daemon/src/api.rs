@@ -113,9 +113,9 @@ pub async fn token(url: &str, device_code: &str) -> Result<TokenResponse> {
     json(r).await
 }
 
-/// `POST /api/device/rotate-key`（ノード鍵を替える. 成功は 204. 同じ鍵をほかの端末が使っていれば 409）
-pub async fn rotate_key(url: &str, token: &str, node_key: &str) -> Result<()> {
-    let body = RotateKeyRequest { node_key: node_key.to_string() };
+/// `POST /api/device/rotate-key`（端末の鍵を替える. 成功は 204. 同じ鍵をほかの端末が使っていれば 409）
+pub async fn rotate_key(url: &str, token: &str, device_key: &str) -> Result<()> {
+    let body = RotateKeyRequest { device_key: device_key.to_string() };
     match post(url, "/api/device/rotate-key", &body, Some(token)).await {
         Ok(_) => Ok(()),
         Err(e) if e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 409) => {

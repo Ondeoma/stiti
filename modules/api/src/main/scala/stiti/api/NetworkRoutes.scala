@@ -11,11 +11,11 @@ import stiti.shared.*
 
 import java.util.UUID
 
-/** ネットワーク・メンバー・ネットワークの中の端末（仮想 IP）. 変更したら、関係する端末に Netmap を配り直す. */
+/** ネットワーク・メンバー・ネットワークの中の端末（仮想 IP）. 変更したら、関係する端末に相手の一覧を配り直す. */
 final class NetworkRoutes(networks: NetworkStore,
                           devices: DeviceStore,
                           users: UserStore,
-                          bus: NetmapBus,
+                          bus: PeerMapBus,
                           idp: IdpDirectory,
                           val sessions: SessionAuth)
   extends RouteSupport {

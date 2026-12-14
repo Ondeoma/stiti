@@ -73,7 +73,7 @@ def empty(s: State) = computed(s.loaded.v && s.list.v.isEmpty)
         <b class="grow">{{ d.name }}</b>
         <span :class='if (d.online) "st st-up" else "st"' :title="Fmt.seenTitle(d.online, d.lastSeen)">{{ Fmt.seen(d.online, d.lastSeen) }}</span>
       </div>
-      <div class="small muted">{{ Fmt.os(d.os) }} · 登録 {{ Fmt.dateTime(d.createdAt) }} · 公開鍵の指紋 <span class="mono" :title="d.nodeKey">{{ Fmt.fingerprint(d.nodeKey) }}</span></div>
+      <div class="small muted">{{ Fmt.os(d.os) }} · 登録 {{ Fmt.dateTime(d.createdAt) }} · 公開鍵の指紋 <span class="mono" :title="d.deviceKey">{{ Fmt.fingerprint(d.deviceKey) }}</span></div>
       <div class="nets">
         <div v-for="n in d.networks" class="net">
           <RouterLink :to='s"/networks/${n.id}"' class="net-name">{{ n.name }}</RouterLink>

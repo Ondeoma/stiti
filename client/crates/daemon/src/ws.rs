@@ -10,7 +10,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// 1 メッセージの上限（Netmap が大きくなっても足り、壊れたサーバーにメモリを使い切られない大きさ）
+/// 1 メッセージの上限（相手の一覧が大きくなっても足り、壊れたサーバーにメモリを使い切られない大きさ）
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
 /// 端末のトークンでつなぐ

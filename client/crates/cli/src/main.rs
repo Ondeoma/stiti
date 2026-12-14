@@ -52,12 +52,12 @@ enum Cmd {
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },
-    /// ノード鍵を取り替える（新しい鍵をサーバーに送り、つなぎ直す）
+    /// 端末の鍵を取り替える（新しい鍵をサーバーに送り、つなぎ直す）
     RotateKey {
         /// サーバーの URL
         server: String,
     },
-    /// ノード鍵を自動で取り替える間隔（日数か off. 既定は off）
+    /// 端末の鍵を自動で取り替える間隔（日数か off. 既定は off）
     AutoRotate {
         /// 日数（例 90）か off
         days: String,
@@ -116,8 +116,8 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::RotateKey { server } => {
             let r = call(Request::RotateKey { server: server.clone() }).await?;
             let want = urls::normalize(&server);
-            let key = r.status.and_then(|st| st.servers.into_iter().find(|s| s.url == want)).map(|s| s.node_key);
-            println!("ノード鍵を取り替えました（新しい公開鍵 {}）", clean(&key.unwrap_or_default()));
+            let key = r.status.and_then(|st| st.servers.into_iter().find(|s| s.url == want)).map(|s| s.device_key);
+            println!("端末の鍵を取り替えました（新しい公開鍵 {}）", clean(&key.unwrap_or_default()));
             Ok(())
         }
         Cmd::AllowCidr { server, cidrs } => {
@@ -142,8 +142,8 @@ async fn run(cli: Cli) -> Result<()> {
             };
             call(Request::AutoRotate { days }).await?;
             match days {
-                Some(d) => println!("ノード鍵を {d} 日ごとに自動で取り替えます"),
-                None => println!("ノード鍵を自動では取り替えません"),
+                Some(d) => println!("端末の鍵を {d} 日ごとに自動で取り替えます"),
+                None => println!("端末の鍵を自動では取り替えません"),
             }
             Ok(())
         }
@@ -221,7 +221,7 @@ fn format_status(st: &Status) -> String {
         o += &format!("受け入れる範囲（足したもの）: {}\n", st.allowed_cidrs.join(", "));
     }
     if let Some(d) = st.auto_rotate_days {
-        o += &format!("ノード鍵の自動の取り替え: {d} 日ごと\n");
+        o += &format!("端末の鍵の自動の取り替え: {d} 日ごと\n");
     }
     if st.servers.is_empty() {
         o += "サーバーはありません（stiti login <URL> で登録します）\n";
@@ -236,11 +236,11 @@ fn format_status(st: &Status) -> String {
         };
         let name = if s.name.is_empty() { String::new() } else { format!("「{}」", s.name) };
         o += &format!("\nサーバー {}{name}  {state}\n", s.url);
-        if !s.node_key.is_empty() {
+        if !s.device_key.is_empty() {
             let age = s
                 .key_created_at
                 .map(|t| format!("（{} 日前に作成）", stiti_proto::local::now_secs().saturating_sub(t) / 86400));
-            o += &format!("  ノード鍵: {}{}\n", s.node_key, age.unwrap_or_default());
+            o += &format!("  端末の鍵: {}{}\n", s.device_key, age.unwrap_or_default());
         }
         if !s.device_name.is_empty() {
             o += &format!("  この端末: {}（{}）\n", s.device_name, s.user);
