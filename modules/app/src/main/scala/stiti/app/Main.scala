@@ -8,6 +8,7 @@ import doobie.implicits.*
 import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
+import sbirds.http.ServerTls.buildWithTls
 import stiti.api.*
 import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import stiti.db.*
@@ -163,7 +164,8 @@ object Main extends IOApp.Simple {
               Errors.handle(traced((userEvents <+> ws <+> rest).orNotFound), ErrorCode.Unexpected)
             )
           }
-          .build
+          // HTTP_TLS_CERT_FILE・HTTP_TLS_KEY_FILE があれば TLS で待ち受ける（sbirds-lib の ServerTls. 無ければ build と同じ）
+          .buildWithTls
         // HTTP のサーバーが待ち受けを始めてから、ノードとして登録する（ほかのノードがつないでくるため）.
         // 止めるときは逆順: ハートビートを止める → 登録を消す → サーバーを止める
         _ <- Resource.onFinalize(cluster.traverse_(_.leave) *> mesh.traverse_(_.stop))

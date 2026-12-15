@@ -1061,28 +1061,34 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield ()
   }
 
-  test("移し替え V6: 前の版が持った ID トークンを、要る項目だけの JSON にする（読めない値は空にする）") {
+  test("移し替え V9: 前の版の形（id_token の列）のセッションを、要る項目だけ sso_claims に移してから id_token の列を消す") {
     val e = fixture()
     val migration =
-      scala.io.Source.fromResource("db/migration/V6__session_claims.sql", getClass.getClassLoader).mkString
-    val block = migration.substring(migration.indexOf("do $$"))
-    for {
-      u <- e.users.upsert("dev:tomo", "tomo", None, None)
-      c1 <- e.sess.issue(u, Some(jwt(idClaims)))
-      c2 <- e.sess.issue(u, Some("a.!!!.b"))
-      c3 <- e.sess.issue(u, None)
-      // 前の版は id_token の列に持っていた
-      _ <- List(c1, c2, c3).traverse_(c =>
-        sql"update session set id_token = sso_claims, sso_claims = null where token_hash = ${sbirds.auth.Crypto.sha256(c.content)}"
-          .update.run.transact(e.xa)
-      )
-      _ <- Fragment.const(block).update.run.transact(e.xa)
-      vs <- List(c1, c2, c3).traverse(c =>
-        sql"select sso_claims from session where token_hash = ${sbirds.auth.Crypto.sha256(c.content)}"
-          .query[Option[String]].unique.transact(e.xa)
-      )
-      _ = assertEquals(
-        vs.head.flatMap(parse(_).toOption),
+      scala.io.Source.fromResource("db/migration/V9__session_drop_id_token.sql", getClass.getClassLoader).mkString
+    // 前の版の形の表を別の schema に作って流す（テストの DB の session の表は、もう id_token の列を持たない）
+    val schema = s"mig_${UUID.randomUUID().toString.replace("-", "").take(12)}"
+    val kept = """{"sub":"sruru:new"}"""
+    def row(n: Int, idToken: Option[String], claims: Option[String]) =
+      sql"insert into session (token_hash, id_token, sso_claims) values (${Array(n.toByte)}, $idToken, $claims)".update.run
+    val run = for {
+      _ <- Fragment.const(s"create schema $schema").update.run
+      _ <- Fragment.const(s"set local search_path to $schema").update.run
+      _ <- sql"create table session (token_hash bytea primary key, sso_claims text, id_token text)".update.run
+      _ <- row(1, Some(jwt(idClaims)), None)
+      _ <- row(2, Some("a.!!!.b"), None)
+      _ <- row(3, None, None)
+      _ <- row(4, Some(jwt(idClaims)), Some(kept))
+      _ <- Fragment.const(migration).update.run
+      vs <-
+        sql"select get_byte(token_hash, 0), sso_claims from session order by token_hash".query[(Int, Option[String])]
+          .to[List]
+      cols <- sql"select column_name::text from information_schema.columns where table_schema = $schema order by 1"
+        .query[String].to[List]
+      _ <- Fragment.const(s"drop schema $schema cascade").update.run
+    } yield (vs, cols)
+    run.transact(e.xa).map { (vs, cols) =>
+      assertEquals(
+        vs.head._2.flatMap(parse(_).toOption),
         Some(Json.obj(
           "iss" -> "http://sruru.test".asJson,
           "aud" -> "stiti".asJson,
@@ -1091,11 +1097,10 @@ class FlowSpec extends munit.CatsEffectSuite {
           "sbirds_app" -> "社内 VPN".asJson
         ))
       )
-      _ = assertEquals(vs.tail, List(None, None))
-      // id_token の列は空になる（列は古い版のために残す）
-      left <- sql"select count(*) from session where id_token is not null".query[Long].unique.transact(e.xa)
-      _ = assertEquals(left, 0L)
-    } yield ()
+      // 読めない値・空の値は空のまま. sso_claims が入っている行はそのまま
+      assertEquals(vs.tail, List(2 -> None, 3 -> None, 4 -> Some(kept)))
+      assertEquals(cols, List("sso_claims", "token_hash"))
+    }
   }
 
   test("STUN: 送り主のアドレス（UDP）を返す") {
