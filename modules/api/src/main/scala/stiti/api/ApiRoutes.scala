@@ -13,8 +13,9 @@ object ApiRoutes {
             users: UserStore,
             sess: SessionAuth,
             cfg: ApiConfig,
-            extra: HttpRoutes[IO]): HttpRoutes[IO] = {
-    val rest = new AuthRoutes(oidc, users, sess, cfg).routes <+> extra
+            extra: HttpRoutes[IO],
+            avatarSync: sbirds.http.AvatarSync = sbirds.http.AvatarSync.none): HttpRoutes[IO] = {
+    val rest = new AuthRoutes(oidc, users, sess, cfg, avatarSync).routes <+> extra
     // 本文は MaxBody まで（大きな本文でメモリを使い切らせない. アイコンの 1MB より大きくしておく）. 超えていれば 413
     val all = BodyLimit(MaxBody, ErrorCode.RequestTooLarge)(rest)
     // IP ごとの回数の制限（数え方は全サービス共通. sbirds-lib の RateLimit.standard）.

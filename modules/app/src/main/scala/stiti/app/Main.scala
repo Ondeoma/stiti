@@ -14,7 +14,7 @@ import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import stiti.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import stiti.core.ErrorCode
-import sbirds.http.{Errors, Health, JdkWebSocket, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
+import sbirds.http.{AvatarSync, Errors, Health, JdkWebSocket, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 
@@ -103,6 +103,10 @@ object Main extends IOApp.Simple {
         idpEvents = new IdpUserEvents(users, devices, bus)
         coord = cfg.roles.contains(Role.Coord)
         _ <- IO.whenA(coord)(UserReconciler.optional(oidc, http, lock, idpEvents)(users.idpSubs)).background
+        // アイコンの sruru との連携の設定を定期的に読む（画面と API を出すノードだけ. OIDC なしなら常に無効）
+        directory = new IdpDirectory(http, cfg.oidc)
+        avatarSync = new AvatarSync(directory)
+        _ <- IO.whenA(coord)(avatarSync.poll()().void).background
         _ <- if cfg.roles.contains(Role.Stun) then
           StunServer.run(cfg.stunBind, cfg.stunPort).evalMap(a => Log.println(s"[stiti] STUN listening on udp $a"))
         else Resource.unit[IO]
@@ -119,12 +123,13 @@ object Main extends IOApp.Simple {
                  devices,
                  users,
                  bus,
-                 new IdpDirectory(http, cfg.oidc),
+                 directory,
                  sess,
                  sbirds.http.RateLimit.counter(cfg.api.rateLimit.perNode(cfg.api.memberAddPerMinute))
                ).routes <+>
                  new DeviceRoutes(devices, networks, auth, bus, sess, cfg.api).routes <+>
-                 new AdminRoutes(users, devices, bus, sess, cfg.api).routes
+                 new AdminRoutes(users, devices, bus, sess, cfg.api).routes,
+               avatarSync
              ) <+> web.getOrElse(HttpRoutes.empty[IO])
            else HttpRoutes.empty[IO]) <+> Health.routes(Database.ping(xa)) <+> RumRoutes.routes
         // IdP（sruru）からの知らせの受け口. 回数の制限（/auth/… はログインの枠で数える）の外に置く

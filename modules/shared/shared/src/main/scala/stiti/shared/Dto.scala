@@ -40,7 +40,8 @@ final case class MeDto(id: UUID,
                        timezone: String,
                        avatarUploaded: Boolean,
                        appNames: Map[String, String] = Map.empty,
-                       admin: Boolean = false)
+                       admin: Boolean = false,
+                       avatarSynced: Boolean = false)
   derives Encoder.AsObject, ConfiguredDecoder {
   def brief: UserBrief = UserBrief(id, name, email, avatarUrl)
 }
