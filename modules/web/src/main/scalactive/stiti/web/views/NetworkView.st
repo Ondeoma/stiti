@@ -169,7 +169,7 @@ def changeAddress(s: State, props: Props, d: NetDeviceDto): Unit =
         <div v-for="m in members(s)" class="row member">
           <Avatar :user="Some(m.user.person)" :size="28" />
           <span class="grow">{{ m.user.name }} <span class="muted small">{{ m.user.email.getOrElse("") }}</span></span>
-          <select v-if="owner(s)" :value="m.role" :aria-label='s"${m.user.name} さんの役割"' @change="setRole(s, props, m, Dom.value(event))">
+          <select v-if="owner(s)" :value="m.role" :aria-label='s"${m.user.name} さんの役割"' @change="setRole(s, props, m, event.value)">
             <option v-for="r in NetRole.all" :value="r">{{ NetRole.label(r) }}</option>
           </select>
           <span v-if="!owner(s).v" class="muted small">{{ NetRole.label(m.role) }}</span>

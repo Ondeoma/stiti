@@ -19,7 +19,7 @@ val otelInstV = "2.33.1-alpha"
 lazy val sbirdsLib = sys.env
   .get("SBIRDS_LIB")
   .map(p => file(p).getCanonicalFile.toURI)
-  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.55"))
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.57"))
 lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
 lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
 lazy val libObserve = ProjectRef(sbirdsLib, "observe")
@@ -65,7 +65,7 @@ lazy val web = (project in file("modules/web"))
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)),
     scalaJSUseMainModuleInitializer := true,
     libraryDependencies ++= Seq(
-      "io.github.ondeoma" %%% "scalactive" % "0.7.4"
+      "io.github.ondeoma" %%% "scalactive" % "0.7.6"
     )
   )
 

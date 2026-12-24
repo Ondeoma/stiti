@@ -8,6 +8,6 @@ lazy val frontend = project
     name := "stiti-frontend",
     scalaJSUseMainModuleInitializer := true,
     scalaJSLinkerConfig ~= { _.withModuleKind(ModuleKind.ESModule) },
-    libraryDependencies += "io.github.ondeoma" %%% "scalactive" % "0.7.2",
+    libraryDependencies += "io.github.ondeoma" %%% "scalactive" % "0.7.6",
     scalacOptions ++= Seq("-deprecation", "-feature")
   )

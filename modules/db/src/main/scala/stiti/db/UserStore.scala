@@ -31,17 +31,11 @@ final case class User(id: UUID,
 /** app_user の列（別名 a）. */
 object UserCols {
 
-  /**
-   * 表示するアイコンの URL. 保存したアイコンがあれば /api/users/{id}/avatar?v={版}（版を変えるとブラウザのキャッシュが切り替わる）.
-   * アイコンを sruru と連携しているあいだは、保存したアイコンを使わず IdP のアイコンを出す（呼ぶたびに今の連携の有無で組む）.
-   */
-  def avatar(a: String): Fragment = fr"(case when" ++ IdpAvatar.useLocal ++ Fragment.const(
-    s" and $a.avatar_version is not null then '/api/users/' || $a.id || '/avatar?v=' || $a.avatar_version else $a.avatar_url end)"
-  )
+  /** 表示するアイコンの URL（保存したもの、なければ IdP の画像）. */
+  def avatar(a: String): Fragment = SavedAvatar.url(a)
 
   /** 自分のアイコンを保存して、それを表示しているか（連携中は false）. */
-  def uploaded(a: String): Fragment =
-    fr0"(" ++ IdpAvatar.useLocal ++ Fragment.const(s" and $a.avatar_version is not null)")
+  def uploaded(a: String): Fragment = SavedAvatar.uploaded(a)
 
   /** UserBrief の列（id, name, email, アイコン）. */
   def brief(a: String): Fragment = Fragment.const(s"$a.id, $a.name, $a.email,") ++ avatar(a)
@@ -62,7 +56,10 @@ object UserCols {
  * ユーザー・セッション・ログイン途中の状態・API トークン.
  * reauthDays は、最後にログインしてから API トークンを使える日数（0 なら無期限. UserCols.active）.
  */
-final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends SessionTxStore(xa) {
+final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends SessionTxStore(xa)
+  with sbirds.db.ApiTokenRows
+  with sbirds.db.SavedAvatar
+  with sbirds.db.UserAdmin {
 
   // アイコンの連携の有無で変わるので、使うたびに組む
   private def cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
@@ -108,33 +105,9 @@ final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends SessionTx
     }
   }
 
-  def updateMe(id: UUID, name: Option[String], timezone: Option[String]): IO[Unit] = tx {
-    val sets =
-      List(name.map(_.trim).filter(_.nonEmpty).map(v => fr"name = $v"), timezone.map(v => fr"timezone = $v")).flatten
-    if sets.isEmpty then ().pure[ConnectionIO]
-    else (fr"update app_user" ++ Sql.set(sets) ++ fr"where id = $id").update.run.void
-  }
-
   // ---------------------------------------------------------------- アイコン
 
-  /** アイコンを保存する（版を1つ進める）. */
-  def saveAvatar(id: UUID, contentType: String, data: Array[Byte]): IO[Unit] = tx(
-    sql"""insert into user_avatar (user_id, content_type, data) values ($id, $contentType, $data)
-          on conflict (user_id) do update set content_type = excluded.content_type, data = excluded.data, updated_at = now()""".update.run *>
-      sql"update app_user set avatar_version = coalesce(avatar_version, 0) + 1 where id = $id".update.run.void
-  )
-
-  /** 保存したアイコンを消す（IdP の画像に戻る）. */
-  def deleteAvatar(id: UUID): IO[Unit] = tx(sql"delete from user_avatar where user_id = $id".update.run *>
-    sql"update app_user set avatar_version = null where id = $id".update.run.void)
-
   /** 保存したアイコン. 見られるのは本人と、同じネットワークのメンバーだけ（ID を知っているだけの人には見せない）. */
-  /**
-   * アイコンを sruru に送ったあと、IdP のアイコンの URL に版を付け直す（sruru のアイコンは決まった URL でブラウザに控えられるので、
-   * ほかの人の画面でもすぐ新しい画像になるように）. IdP のアイコンがまだ無いときはそのまま（次のログインで入る）.
-   */
-  def bustIdpAvatar(id: UUID, at: Instant): IO[Unit] = tx(IdpAvatar.bustUrl(id, at)).void
-
   def avatar(id: UUID, viewer: UUID): IO[Option[(String, Array[Byte])]] = tx(
     sql"""select content_type, data from user_avatar where user_id = $id and ($id = $viewer or exists(
             select 1 from network_member a join network_member b on b.network_id = a.network_id
@@ -166,39 +139,6 @@ final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends SessionTx
     sql"delete from member_notice where added_at < now() - make_interval(days => ${DeviceStore.NoticeDays})".update.run.void)
 
   // ---------------------------------------------------------------- API トークン
-
-  private val tokenCols = fr"id, name, prefix, scope, created_at, expires_at, last_used_at"
-
-  private def tokenDto(t: (UUID, String, String, String, Instant, Option[Instant], Option[Instant])): ApiTokenDto =
-    ApiTokenDto(t._1, t._2, t._3, t._4, t._5.toString, t._6.map(_.toString), t._7.map(_.toString))
-
-  def createToken(userId: UUID,
-                  name: String,
-                  prefix: String,
-                  hash: Array[Byte],
-                  scope: String,
-                  expires: Option[Instant]): IO[ApiTokenDto] = tx(
-    (fr"insert into api_token (id, user_id, name, prefix, token_hash, scope, expires_at) values (${UUID.randomUUID()}, $userId, $name, $prefix, $hash, $scope, $expires) returning" ++
-      tokenCols)
-      .query[(UUID, String, String, String, Instant, Option[Instant], Option[Instant])].unique.map(tokenDto)
-  )
-
-  /** 失効していないもの（期限切れも含む. 画面で期限切れと分かるように）. */
-  def tokens(userId: UUID): IO[List[ApiTokenDto]] = tx((fr"select" ++ tokenCols ++
-    fr"from api_token where user_id = $userId and revoked_at is null order by created_at desc").query[(
-    UUID,
-    String,
-    String,
-    String,
-    Instant,
-    Option[Instant],
-    Option[Instant]
-  )].to[List].map(_.map(tokenDto)))
-
-  def revokeToken(userId: UUID, id: UUID): IO[Boolean] =
-    tx(sql"update api_token set revoked_at = now() where id = $id and user_id = $userId and revoked_at is null".update.run.map(
-      _ > 0
-    ))
 
   /** 有効なトークンの持ち主とスコープ. 最後に使った日時は1分に1回だけ書く. */
   def findToken(hash: Array[Byte], now: Instant): IO[Option[(User, UUID, String)]] = tx(

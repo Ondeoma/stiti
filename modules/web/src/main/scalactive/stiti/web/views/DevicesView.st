@@ -84,7 +84,7 @@ def empty(s: State) = computed(s.loaded.v && s.list.v.isEmpty)
         <span v-if="d.networks.isEmpty" class="muted small">どのネットワークにも入っていません。下の欄から入れてください。</span>
       </div>
       <div class="row actions">
-        <select v-if="joinable(s, d).mapC(_.nonEmpty)" :value="chosen(s, d)" aria-label="入れるネットワーク" @change="s.joinTo := s.joinTo.v + (d.id -> Dom.value(event))">
+        <select v-if="joinable(s, d).mapC(_.nonEmpty)" :value="chosen(s, d)" aria-label="入れるネットワーク" @change="s.joinTo := s.joinTo.v + (d.id -> event.value)">
           <option value="">ネットワークに入れる…</option>
           <option v-for="n in joinable(s, d)" :value="n.id.toString">{{ n.name }}（{{ n.cidr }}）</option>
         </select>
