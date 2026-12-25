@@ -5,7 +5,7 @@ import scala.scalajs.js
 /** 表示の書式. */
 object Fmt {
   // 日時（ISO 8601 の文字列）の表示は共通（sbirds-lib）
-  export sbirds.web.IsoDates.{ago, dateTime, time}
+  export sbirds.web.IsoDates.{ago, at, dateTime, time}
 
   /** OS の表示名. */
   def os(s: String): String = s match {

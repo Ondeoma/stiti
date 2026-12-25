@@ -60,7 +60,7 @@ def leave(s: State, n: MemberNoticeDto): Unit = (n.networkId, Store.me.v.map(_.i
   <div v-if="any(s)" class="notices">
     <section v-for="n in s.devices" :key="n.id.toString" class="notice" role="status">
       <p><b>新しい端末が加わりました</b>: 「{{ n.name }}」（{{ Fmt.os(n.os) }}）が、あなたの名前で承認されました。</p>
-      <p class="small muted">申し込んだ IP {{ n.clientIp.getOrElse("不明") }} · 承認 {{ Fmt.dateTime(n.approvedAt) }}</p>
+      <p class="small muted">申し込んだ IP {{ n.clientIp.getOrElse("不明") }} · 承認 <span :title="Fmt.dateTime(n.approvedAt)">{{ Fmt.at(n.approvedAt) }}</span></p>
       <p v-if="n.deviceId.isEmpty" class="small muted">この端末はもう削除されています。</p>
       <div class="row actions">
         <button v-if="n.deviceId.isDefined" class="small danger" @click="remove(s, n)">自分ではない（削除する）</button>
@@ -69,7 +69,7 @@ def leave(s: State, n: MemberNoticeDto): Unit = (n.networkId, Store.me.v.map(_.i
     </section>
     <section v-for="n in s.members" :key="n.id.toString" class="notice member" role="status">
       <p><b>ネットワークに加えられました</b>: {{ n.addedBy }} さんがネットワーク「{{ n.networkName }}」にあなたを加えました（{{ NetRole.label(n.role) }}）。</p>
-      <p class="small muted">{{ Fmt.dateTime(n.addedAt) }}</p>
+      <p class="small muted" :title="Fmt.dateTime(n.addedAt)">{{ Fmt.at(n.addedAt) }}</p>
       <p v-if="n.networkId.isEmpty" class="small muted">このネットワークはもう削除されています。</p>
       <div class="row actions">
         <button v-if="n.networkId.isDefined" class="small ghost danger" @click="leave(s, n)">抜ける</button>
