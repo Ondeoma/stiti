@@ -6,7 +6,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
-import sbirds.auth.IdpUser
+import sbirds.auth.{IdpProfile, IdpUser}
 import stiti.shared.*
 
 import java.time.Instant
@@ -191,6 +191,9 @@ final class UserStore(xa: Transactor[IO], reauthDays: Int = 0) extends SessionTx
 
   /** IdP で止めた印だけを外す（管理者の disabled は変えない）. 印を外した人の ID を返す（知らない sub・止めていない人は None）. */
   def idpRestore(sub: String): IO[Option[UUID]] = tx(idp.restore(sub))
+
+  /** IdP で値が変わった: 名前・メールアドレス・アイコンの URL を合わせる（無い値は今のまま. 知らない sub は何もしない）. 合わせた人の ID を返す. */
+  def updateFromIdp(sub: String, p: IdpProfile): IO[Option[UUID]] = tx(idp.update(sub, p))
 
   /** IdP（sruru）の利用者の sub の一覧（照らし合わせ用. 止めた人も含める. 開発用のログインの人は除く）. */
   def idpSubs: IO[List[String]] = tx(idp.subs())

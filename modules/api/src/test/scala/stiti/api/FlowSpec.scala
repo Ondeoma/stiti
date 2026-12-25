@@ -1150,4 +1150,9 @@ class FlowSpec extends munit.CatsEffectSuite {
       }
     }
   }
+
+  test("値の変更の知らせで、名前・メールアドレス・画像をログインを待たずに合わせる") {
+    val e = fixture()
+    login(e, "rename") *> sbirds.testkit.IdpUpdatedCheck(e.xa, e.idpEvents, "dev:rename")
+  }
 }
