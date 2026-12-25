@@ -6,6 +6,7 @@
   --text: #1d2026;
   --muted: #4b5563;
   --accent: #2f7cf6;
+  --on-accent: #ffffff;
   --ok: #1f9d55;
   --warn: #c2410c;
   --danger: #dc2626;
@@ -20,6 +21,7 @@
     --text: #e8e8ea;
     --muted: #b9bec7;
     --accent: #5ab0ff;
+    --on-accent: #0b1220;
     --ok: #4cd964;
     --warn: #ffb347;
     --danger: #ff5f57;
@@ -29,7 +31,7 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 button, input { font: inherit; color: inherit; }
 button { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 button.danger { color: var(--danger); border-color: var(--danger); }
 button.small { padding: 2px 8px; font-size: 12px; }
 input[type=text] { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
@@ -96,5 +98,5 @@ button.link { background: none; border: none; padding: 0; color: inherit; text-d
 .modal p { line-height: 1.6; }
 .toasts { z-index: 30; max-width: calc(100% - 32px); }
 .toast { display: flex; align-items: flex-start; gap: 8px; }
-.toast.error { background: var(--danger); color: #fff; }
+.toast.error { background: var(--danger); color: var(--on-accent); }
 .toast .close { background: none; border: none; color: inherit; padding: 0 4px; font-size: 16px; line-height: 1; }
